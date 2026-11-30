@@ -88,9 +88,15 @@ export function withEntry(text: string, pluginPath: string): { readonly text?: s
   const body = lines.slice(begin + 1, end)
   const at = body.findIndex(line => /^\s+name:/u.test(line))
   if (at < 0 || !body.some(line => line.trim() === `- id: ${NEXT_PROMPT_COMMAND}`)) return { outcome: 'skipped' }
-  const nameLine = `${/^\s*/u.exec(body[at] ?? '')?.[0] ?? ''}name: ${JSON.stringify(pluginPath)}`
-  if (body[at] === nameLine) return { outcome: 'unchanged' }
-  const next = [...lines.slice(0, begin + 1 + at), nameLine, ...lines.slice(begin + 2 + at)].join('\n')
+  const indent = /^\s*/u.exec(body[at] ?? '')?.[0] ?? ''
+  const nameLine = `${indent}name: ${JSON.stringify(pluginPath)}`
+  // A Host that saves this file (a model choice becomes the default) re-serializes it and folds
+  // a long quoted path onto more-indented continuation lines; they belong to the value too.
+  let span = 1
+  while (at + span < body.length && /^\s/u.test(body[at + span] ?? '')
+    && (/^\s*/u.exec(body[at + span] ?? '')?.[0].length ?? 0) > indent.length) span += 1
+  if (span === 1 && body[at] === nameLine) return { outcome: 'unchanged' }
+  const next = [...lines.slice(0, begin + 1 + at), nameLine, ...lines.slice(begin + 1 + at + span)].join('\n')
   return { text: next, outcome: 'updated' }
 }
 
