@@ -1,7 +1,7 @@
 /** Model picker: choosing a route and its reasoning depth together. */
 
 import { describe, expect, it } from 'vitest'
-import { defaultEffortIndex, modelChoices } from '../src/ui.ts'
+import { defaultEffortIndex, modelChoices, resolveLaunchModel } from '../src/ui.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
 
 const catalog = {
@@ -30,7 +30,12 @@ const catalog = {
     {
       id: 'plain',
       name: 'Plain',
-      models: [{ id: 'plain-chat', name: 'Plain Chat' }],
+      models: [{ id: 'plain-chat', name: 'Plain Chat' }, { id: 'fab/shared', name: 'Shared' }],
+    },
+    {
+      id: 'other',
+      name: 'Other',
+      models: [{ id: 'fab/shared', name: 'Shared' }],
     },
   ],
   failures: [],
@@ -62,5 +67,28 @@ describe('model choices carry reasoning depths', () => {
   it('indexes the first depth for a route without a default', () => {
     const choice = { ...modelChoices(catalog)[0], defaultEffort: undefined }
     expect(defaultEffortIndex(choice)).toBe(0)
+  })
+})
+
+describe('--model and --effort', () => {
+  const pick = (model?: string, effort?: string) => {
+    const resolved = resolveLaunchModel(catalog, { model, effort })
+    return 'error' in resolved ? resolved.error : `${resolved.choice.provider}/${resolved.choice.model} ${resolved.effort ?? '-'}`
+  }
+
+  it('takes provider/model, or a model id one provider offers', () => {
+    expect(pick('deepseek/deepseek-v4', 'max')).toBe('deepseek/deepseek-v4 max')
+    expect(pick('deepseek-v4')).toBe('deepseek/deepseek-v4 -')
+    // Model ids may hold a slash themselves; the provider prefix settles which route.
+    expect(pick('other/fab/shared')).toBe('other/fab/shared -')
+    expect(pick('fab/shared')).toMatch(/several providers; name one of plain\/fab\/shared, other\/fab\/shared/u)
+    expect(pick('nope')).toMatch(/unknown model nope/u)
+  })
+
+  it('matches a depth by id or name, and applies a lone --effort to the default model', () => {
+    expect(pick('deepseek-v4', 'High')).toBe('deepseek/deepseek-v4 high')
+    expect(pick(undefined, 'low')).toBe('deepseek/deepseek-v4 low')
+    expect(pick('deepseek-v4', 'ultra')).toMatch(/no reasoning depth ultra; choose off, low, high, max/u)
+    expect(pick('plain/plain-chat', 'high')).toMatch(/no reasoning depth high$/u)
   })
 })
