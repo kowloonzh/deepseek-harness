@@ -17,6 +17,7 @@ export type TuiErrorCode =
   | 'CLIPBOARD_IMAGE_TOO_LARGE'
   | 'SESSION_REQUIRED'
   | 'REMOTE_FAILED'
+  | 'MODEL_UNAVAILABLE'
 
 /** Typed failure with an actionable, user-facing message. */
 export class TuiError extends Error {

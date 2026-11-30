@@ -88,6 +88,15 @@ describe('raw terminal input', () => {
     expect(parseTuiArguments([]).prompt).toBeUndefined()
   })
 
+  it('parses --model and --effort', () => {
+    expect(parseTuiArguments(['-p', 'task', '--model', 'magpie-anthropic/fab/deepseek-v4-flash', '--effort', 'high']))
+      .toEqual({ help: false, resume: undefined, prompt: 'task', model: 'magpie-anthropic/fab/deepseek-v4-flash', effort: 'high' })
+    expect(parseTuiArguments(['-m', 'gpt-6.1-sol', '-e', 'max']))
+      .toMatchObject({ model: 'gpt-6.1-sol', effort: 'max' })
+    expect(parseTuiArguments(['--model=a/b', '--effort=low'])).toMatchObject({ model: 'a/b', effort: 'low' })
+    expect(parseTuiArguments(['--effort='])).not.toHaveProperty('effort')
+  })
+
   it('orders prompt images before text for the Web prompt contract', () => {
     const image: ClipboardImage = {
       kind: 'image',

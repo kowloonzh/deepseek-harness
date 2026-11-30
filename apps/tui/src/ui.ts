@@ -145,6 +145,53 @@ export interface StatusPanel {
 /** Current modal interaction, if any. */
 export type Overlay = SessionPicker | ModelPicker | QueuePicker | StatusPanel | ApprovalPrompt | QuestionPrompt
 
+/** A model and reasoning depth named on the command line (`--model`, `--effort`). */
+export interface LaunchModel {
+  readonly model?: string | undefined
+  readonly effort?: string | undefined
+}
+
+/**
+ * Resolve `--model` and `--effort` against the Host's catalog.
+ *
+ * `--model` is `<provider>/<model>` as `/status` prints it, or the model id alone when one
+ * provider carries it. `--effort` names one of that model's reasoning depths, by id or name;
+ * without `--model` it applies to the default model.
+ * @param catalog - host model catalog.
+ * @param launch - the requested model and depth.
+ * @returns the route and depth to select, or a message naming what is wrong.
+ */
+export function resolveLaunchModel(
+  catalog: ModelCatalog,
+  launch: LaunchModel,
+): { readonly choice: ModelChoice; readonly effort?: string } | { readonly error: string } {
+  const choices = modelChoices(catalog)
+  let choice: ModelChoice | undefined
+  if (launch.model === undefined) {
+    const current = catalog.default
+    choice = choices.find(item => item.provider === current.provider && item.model === current.model)
+    if (choice === undefined) return { error: 'the Host has no default model to apply --effort to; pass --model as well' }
+  } else {
+    const wanted = launch.model
+    const exact = choices.filter(item => `${item.provider}/${item.model}` === wanted)
+    const matches = exact.length > 0 ? exact : choices.filter(item => item.model === wanted)
+    if (matches.length === 0) return { error: `unknown model ${wanted}; /model lists the available ones` }
+    if (matches.length > 1) {
+      return { error: `model ${wanted} is offered by several providers; name one of ${matches.map(item => `${item.provider}/${item.model}`).join(', ')}` }
+    }
+    choice = matches[0]
+  }
+  if (choice === undefined) return { error: 'no model selected' }
+  if (launch.effort === undefined) return { choice }
+  const wanted = launch.effort.toLowerCase()
+  const effort = choice.efforts.find(item => item.id.toLowerCase() === wanted || item.name.toLowerCase() === wanted)
+  if (effort === undefined) {
+    const offered = choice.efforts.map(item => item.id).join(', ')
+    return { error: `${choice.provider}/${choice.model} has no reasoning depth ${launch.effort}${offered === '' ? '' : `; choose ${offered}`}` }
+  }
+  return { choice, effort: effort.id }
+}
+
 /**
  * Flatten a model catalog into picker rows, carrying each route's reasoning depths.
  * @param catalog - host model catalog.

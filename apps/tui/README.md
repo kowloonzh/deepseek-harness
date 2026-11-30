@@ -26,6 +26,7 @@ dsh tui
 dsh tui --resume
 dsh tui --resume <session-id>
 dsh tui --prompt '<task text>'
+dsh tui --model magpie-anthropic/fab/deepseek-v4-flash --effort high --prompt '<task text>'
 DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui
 ```
 
@@ -37,6 +38,14 @@ on a paste being submitted by Enter, and a single `Ctrl+C` or `Esc` aborts it,
 so a launcher can start the TUI in a pane and inject one task without watching
 the screen. The text is passed as one argument, so an interactive terminal is
 still required.
+
+`--model` (`-m`) and `--effort` (`-e`) select a model and reasoning depth for the new or
+resumed Session before anything is sent, as `/model` would. The model is
+`<provider>/<model>` as `/status` shows it, or the model id alone when only one provider
+offers it; the depth is one `/model` lists for that model (`low`, `high`, `max`, ...).
+`--effort` alone applies to the default model. With `--prompt`, a model or depth that cannot
+be selected exits with status 1 before the task is sent, so a script never runs it on another
+model; without `--prompt` the TUI reports it and keeps the Session's model.
 
 `DSH_URL` connects to an existing host as-is; the internal lean overlay is not
 applied to that host.
