@@ -45,7 +45,8 @@ resumed Session before anything is sent, as `/model` would. The model is
 offers it; the depth is one `/model` lists for that model (`low`, `high`, `max`, ...).
 `--effort` alone applies to the default model. With `--prompt`, a model or depth that cannot
 be selected exits with status 1 before the task is sent, so a script never runs it on another
-model; without `--prompt` the TUI reports it and keeps the Session's model.
+model; without `--prompt` the TUI reports it and keeps the Session's model. As with `/model`,
+the Host also saves the choice as its default model for new Sessions.
 
 `DSH_URL` connects to an existing host as-is; the internal lean overlay is not
 applied to that host.
