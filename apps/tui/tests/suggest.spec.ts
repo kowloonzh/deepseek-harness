@@ -54,6 +54,16 @@ describe('next-prompt profile entry', () => {
     expect(readFileSync(path, 'utf8')).toBe(`${EXISTING}${entryBlock('/new/next-prompt.js')}- id: after\n  disabled: true\n`)
   })
 
+  it('replaces a path the Host folded onto a continuation line when it saved the patch', () => {
+    const plugin = '/home/someone/workspace/deepseek-harness/apps/tui/lib/host/next-prompt.js'
+    // What `yaml` writes for a long double-quoted scalar past its line width.
+    const folded = entryBlock(plugin).replace(`name: "${plugin}"`, `name: "${plugin.slice(0, 60)}\n        ${plugin.slice(60)}"`)
+    const { env, path } = profileHome(`${EXISTING}${folded}- id: after\n  disabled: true\n`)
+    expect(ensureNextPromptEntry(plugin, undefined, env)).toBe('updated')
+    expect(readFileSync(path, 'utf8')).toBe(`${EXISTING}${entryBlock(plugin)}- id: after\n  disabled: true\n`)
+    expect(ensureNextPromptEntry(plugin, undefined, env)).toBe('unchanged')
+  })
+
   it('creates the patch of an existing profile, and never a profile', () => {
     const { env, path } = profileHome()
     expect(ensureNextPromptEntry('/p.js', undefined, env)).toBe('added')
