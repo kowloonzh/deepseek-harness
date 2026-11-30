@@ -25,6 +25,7 @@ export interface RunTuiOptions {
 }
 
 const help = (command: string): string => `Usage: ${command} [--resume [session-id]] [--prompt <text>]
+       [--model <provider/model>] [--effort <depth>]
 
 Run the terminal frontend against the normal web profile.
 
@@ -35,6 +36,11 @@ authenticated URL it prints.
 Options:
   -r, --resume [id]  open the newest Session or the named Session
   -p, --prompt <t>   submit <t> as the first prompt, then exit when the turn ends
+  -m, --model <m>    select model <m> for the Session: <provider>/<model> as /status
+                     shows it, or the model id alone when one provider offers it
+  -e, --effort <d>   select reasoning depth <d> (low, high, max, ... as /model lists them);
+                     without --model it applies to the default model. With --prompt, a
+                     model or depth that cannot be selected stops before anything is sent
   -h, --help         show this help
 
 Environment:
@@ -122,6 +128,7 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
       },
       resume: parsed.resume,
       prompt: parsed.prompt,
+      launchModel: { model: parsed.model, effort: parsed.effort },
       reconnect,
       stdin,
       stdout,

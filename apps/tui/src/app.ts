@@ -70,6 +70,8 @@ import {
   type SessionPicker,
   STATUS_TABS,
   type StatusTab,
+  resolveLaunchModel,
+  type LaunchModel,
 } from './ui.ts'
 
 /** A paste longer than this many characters collapses to a placeholder, as codex's composer does. */
@@ -162,15 +164,36 @@ export interface TuiArguments {
   readonly resume: string | true | undefined
   /** Initial prompt submitted once the Session is open and the terminal is raw. */
   readonly prompt: string | undefined
+  /** `--model`: the model to select for the Session before anything is sent. */
+  readonly model?: string | undefined
+  /** `--effort`: the reasoning depth to select with it. */
+  readonly effort?: string | undefined
 }
 
 /** Parse arguments after `dsh tui`. */
 export function parseTuiArguments(args: readonly string[]): TuiArguments {
   let resume: string | true | undefined
   let prompt: string | undefined
+  let model: string | undefined
+  let effort: string | undefined
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === undefined) continue
+    const valued = /^(--model|--effort)=(.*)$/su.exec(arg)
+    if (valued !== null) {
+      if (valued[1] === '--model') model = valued[2]
+      else effort = valued[2]
+      continue
+    }
+    if (arg === '--model' || arg === '-m' || arg === '--effort' || arg === '-e') {
+      const next = args[index + 1]
+      if (next !== undefined) {
+        if (arg === '--model' || arg === '-m') model = next
+        else effort = next
+        index += 1
+      }
+      continue
+    }
     if (arg === '--help' || arg === '-h') return { help: true, resume: undefined, prompt: undefined }
     if (arg === '--prompt' || arg === '-p') {
       const next = args[index + 1]
@@ -195,13 +218,21 @@ export function parseTuiArguments(args: readonly string[]): TuiArguments {
       resume = value === '' ? true : value
     }
   }
-  return { help: false, resume, prompt }
+  return {
+    help: false,
+    resume,
+    prompt,
+    ...(model === undefined || model === '' ? {} : { model }),
+    ...(effort === undefined || effort === '' ? {} : { effort }),
+  }
 }
 
 /** Terminal application over one connected Remote client and owned host. */
 export class TuiApp {
   private state: TranscriptState = initialTranscript()
   private defaultModel: TranscriptState['model']
+  /** `--model` / `--effort`, applied once to the first Session. */
+  private launchModel: LaunchModel | undefined
   private readonly editor = new ReadlineEditor()
   private draftImages: ClipboardImage[] = []
   private history: string[] = []
@@ -347,6 +378,8 @@ export class TuiApp {
     readonly hostClose: () => Promise<void>
     readonly resume: string | true | undefined
     readonly prompt?: string | undefined
+    /** `--model` and `--effort`, selected for the Session before the prompt is sent. */
+    readonly launchModel?: LaunchModel | undefined
     /**
      * Connect again after the Host restarted: resolves with a client on the Host's newest URL,
      * or undefined while that URL is the one already in use or not there yet.
@@ -368,6 +401,7 @@ export class TuiApp {
       options.reconnect,
     )
     if (options.command !== undefined) app.command = options.command
+    app.launchModel = options.launchModel
     options.onApp?.(app)
     const restoreConsole = app.captureConsole()
     try {
@@ -391,6 +425,11 @@ export class TuiApp {
       app.requestRender()
       app.startBootstrap()
       return await app.exited
+    } catch (error) {
+      // A failed start (a --model that cannot be selected, a Session that cannot open) must
+      // release the tickers, signal handlers, and input it holds, or the process never exits.
+      app.stop(1)
+      throw error
     } finally {
       await app.dispose()
       restoreConsole()
@@ -511,7 +550,30 @@ export class TuiApp {
     this.switchSession(sessionId, false)
     this.submission = pending
     if (summary !== undefined) this.state = applySummary(this.state, summary)
+    await this.applyLaunchModel()
     this.resolveSessionReady(sessionId)
+  }
+
+  /**
+   * Select the `--model` / `--effort` route before anything is sent. With `--prompt` a model
+   * that cannot be selected stops the TUI, since the task would otherwise run on another model;
+   * an interactive launch reports it and keeps the Session's model.
+   */
+  private async applyLaunchModel(): Promise<void> {
+    const launch = this.launchModel
+    this.launchModel = undefined
+    if (launch === undefined || (launch.model === undefined && launch.effort === undefined)) return
+    let failure: string | undefined
+    try {
+      const resolved = resolveLaunchModel(await this.remote.modelCatalog(), launch)
+      if ('error' in resolved) failure = resolved.error
+      else if (!await this.selectModel(resolved.choice, resolved.effort)) failure = 'the Host did not accept the model'
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error)
+    }
+    if (failure === undefined) return
+    if (this.bootstrap?.thenExit === true) throw new TuiError('MODEL_UNAVAILABLE', failure)
+    this.addError(new TuiError('MODEL_UNAVAILABLE', failure))
   }
 
   private async loadDefaultModel(): Promise<void> {
@@ -1683,8 +1745,8 @@ export class TuiApp {
    * @param choice - the route.
    * @param effort - depth identifier, or undefined to let the host apply its default.
    */
-  private async selectModel(choice: ModelChoice, effort?: string): Promise<void> {
-    if (this.state.sessionId === undefined) return
+  private async selectModel(choice: ModelChoice, effort?: string): Promise<boolean> {
+    if (this.state.sessionId === undefined) return false
     this.closeOverlay()
     try {
       await this.remote.selectModel(this.state.sessionId, choice.provider, choice.model, effort)
@@ -1697,8 +1759,10 @@ export class TuiApp {
         },
       }
       this.addSystem(localized.selectedModel(choice.provider, choice.model, effort))
+      return true
     } catch (error) {
       this.addError(error)
+      return false
     }
   }
 
