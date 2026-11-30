@@ -25,6 +25,7 @@ dsh tui
 dsh tui --resume
 dsh tui --resume <session-id>
 dsh tui --prompt '<task text>'
+dsh tui --model magpie-anthropic/fab/deepseek-v4-flash --effort high --prompt '<task text>'
 DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui
 ```
 
@@ -34,6 +35,13 @@ DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui
 停止运行时退出。它不依赖粘贴内容被 Enter 提交，单个 `Ctrl+C` 或 `Esc` 即可
 中止，因此启动器可以在 pane 中拉起 TUI 并注入一个任务，无需轮询屏幕。文本
 作为单个参数传入，所以仍需要交互式终端。
+
+`--model`（`-m`）和 `--effort`（`-e`）在发送任何内容之前，为新建或恢复的 Session
+选择模型和推理深度，效果与 `/model` 相同。模型写成 `/status` 显示的
+`<provider>/<model>`；只有一个 provider 提供该模型时，也可以只写模型 id。深度取
+`/model` 为该模型列出的值（`low`、`high`、`max` 等）。只给 `--effort` 时作用于默认
+模型。配合 `--prompt` 时，模型或深度无法选择会在发送任务前以状态码 1 退出，脚本不会
+在别的模型上跑任务；不带 `--prompt` 时，TUI 提示错误并保留 Session 原来的模型。
 
 `DSH_URL` 会按原样连接已有 host；内部精简 overlay 不会应用到该 host。
 
