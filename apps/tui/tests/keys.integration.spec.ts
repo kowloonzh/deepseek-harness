@@ -26,9 +26,11 @@ const KEY = {
 
 /**
  * Mount the replay host and a terminal app on in-memory streams.
+ * @param replay - whether the Host replays the recorded model turn; a case that never prompts
+ *   the model goes without it, since an unconsumed recording fails the teardown.
  * @returns the running app, its input stream, the rendered text, and a teardown.
  */
-async function mountTerminal(): Promise<{
+async function mountTerminal(replay = true): Promise<{
   app: () => TuiApp
   input: PassThrough
   screen: () => string
@@ -38,7 +40,7 @@ async function mountTerminal(): Promise<{
   stop: () => Promise<void>
 }> {
   const host = await launchWebScaffold({
-    replayFixture: resolve(import.meta.dirname, '../../../snapshots/web/live-interactions/session.v3.jsonl'),
+    ...replay ? { replayFixture: resolve(import.meta.dirname, '../../../snapshots/web/live-interactions/session.v3.jsonl') } : {},
     compareReplaySession: false,
   })
   const input = new PassThrough()
@@ -57,6 +59,7 @@ async function mountTerminal(): Promise<{
   }, {
     approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
     question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+    answers: () => true,
     sessionStatus: (id, running) => { app?.setRunning(id, running) },
     sessionError: (id, message) => { app?.remoteError(id, message) },
   })
@@ -171,5 +174,38 @@ describe('composer keys', () => {
 
   it('interrupts and sends on Ctrl+Enter', async () => {
     await expectSentDraftBreaksOut(KEY.ctrlEnter)
+  }, 60_000)
+
+  it('answers a question with number keys, Enter on the highlighted row, and typed text', async () => {
+    const terminal = await mountTerminal(false)
+    try {
+      await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
+      const options = [{ label: 'Red' }, { label: 'Blue' }]
+      const byNumber = terminal.app().requestQuestion({ questions: [{ id: 'q', question: 'Which color?', options }] })
+      await expect.poll(() => terminal.screen()).toContain('Type something.')
+      terminal.input.write('2')
+      expect(await byNumber).toEqual({ answers: [{ id: 'q', selected: ['Blue'] }] })
+
+      const byEnter = terminal.app().requestQuestion({ questions: [{ id: 'q', question: 'Which color?', options }] })
+      await expect.poll(() => terminal.screen()).toContain('Type something.')
+      terminal.input.write('\u001b[B')
+      terminal.input.write(KEY.enter)
+      expect(await byEnter).toEqual({ answers: [{ id: 'q', selected: ['Blue'] }] })
+
+      const typed = terminal.app().requestQuestion({ questions: [{ id: 'q', question: 'Which color?', options }] })
+      await expect.poll(() => terminal.screen()).toContain('Type something.')
+      terminal.input.write('3')
+      terminal.input.write('green')
+      await expect.poll(() => terminal.screen()).toContain('3. green')
+      // Esc while typing returns to the options instead of cancelling.
+      terminal.input.write(KEY.escape)
+      await expect.poll(() => terminal.screen()).toContain('Enter to select')
+      terminal.input.write(KEY.enter)
+      terminal.input.write('!')
+      terminal.input.write(KEY.enter)
+      expect(await typed).toEqual({ answers: [{ id: 'q', selected: [], custom: 'green!' }] })
+    } finally {
+      await terminal.stop()
+    }
   }, 60_000)
 })

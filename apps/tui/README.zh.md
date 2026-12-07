@@ -218,7 +218,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
 - 命令和 `@path` 补全；
-- 工具审批和 `ask_user_question`；
+- 当前显示会话的工具审批和 `ask_user_question`；其他会话发起的请求交给 Host 的下一个回答方。问题的布局参考 Claude Code：每个问题一个标签，选项带编号，说明显示在选项下方，最后一行是 `Type something.`。Enter 选中高亮行，`1`-`9` 直接选择对应行，Space 切换多选项，输入文本时按 Esc 回到选项列表；
 - 连续工具调用分组显示数量、名称和 running/failed 状态，Ctrl+O 展开每个工具的完整参数与输出；
 - 显示模型、reasoning effort、工作目录、上下文、缓存命中率、整个会话的轮数和步数、订阅额度和运行状态的紧凑状态栏；token 总量和权限模式在 `/status` 中查看。
 
@@ -236,7 +236,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 
 输入 `/` 会打开补全菜单，合并 TUI 本地命令、Host 命令和允许用户触发的 skill。使用上下箭头选择，Tab 补全，Enter 执行选中项。
 
-鼠标滚轮滚动上方会话记录；往上翻看时，输入框上方正中会出现 `↓ Back to bottom · esc` 按钮（和 codex 一样），点击它或按 Esc、Ctrl+End 即回到最新内容；上下箭头仍用于输入历史和消息窗口内导航。按住鼠标左键拖选会话文本，再按 `Ctrl+C` 复制选中内容。
+鼠标滚轮滚动上方会话记录；往上翻看时，输入框上方正中会出现 `↓ Back to bottom · esc` 按钮（和 codex 一样），点击它或按 Esc、Ctrl+End 即回到最新内容；上下箭头仍用于输入历史和消息窗口内导航。按住鼠标左键拖选会话文本，或 `/status` 等已打开面板中的行，再按 `Ctrl+C` 复制选中内容。
 
 用户消息使用整行底色块，助手正文保持普通背景。界面不渲染可见角色标记，终端原生选择复制时只包含消息正文。
 
@@ -252,6 +252,7 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 待发送区和 `/queue`；Host 自己排入的消息（例如后台任务完成）显示为 `notice:`，不再当成 steer。
 - [x] `!` 开头的行作为一次性 shell 命令运行。
 - [x] 斜杠补全覆盖本地命令、Host 命令和 skill，并支持 `@path` 补全；菜单把命令名和说明对齐成两列，选中行参考 Claude Code 用强调色加粗显示。
+- [x] 在 TUI 中回答工具审批和 `ask_user_question`，问题提示采用 Claude Code 风格。
 - [x] `/model` 同时选择模型和推理强度。
 - [x] 状态行显示模型、cwd、上下文、缓存命中率、整个会话的轮数和步数，以及 magpie 订阅额度。
 - [x] `/status` 改为分页签（Status、Stats、Context）；Stats 页包含模型和工具用时、首 token 平均用时、输出速度和 token 分项。
