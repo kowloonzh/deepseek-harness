@@ -281,7 +281,7 @@ Checked items are done on this branch; unchecked ones are known follow-ups.
 - [x] Composer keys: Enter sends (a running turn reads it at its next step), Ctrl+Enter interrupts and sends, Esc interrupts, Esc Esc backtracks, Alt+Up recalls, and large pastes fold into placeholders.
 - [x] Queue dock and `/queue`; messages the Host queues itself, such as a finished background job, show as `notice:` instead of a steer.
 - [x] `!` lines run as one-shot shell commands.
-- [x] Slash completion for local commands, Host commands, and skills, plus `@path` completion.
+- [x] Slash completion for local commands, Host commands, and skills, plus `@path` completion; the menu aligns names and descriptions in two columns and draws the highlighted row bold in an accent color, as Claude Code does.
 - [x] `/model` chooses the model together with its reasoning effort.
 - [x] Status row with model, cwd, context, cache share, whole-Session turns and steps, and the magpie subscription allowance.
 - [x] `/status` as tabs (Status, Stats, Context); Stats carries model and tool time, average first-token latency, output speed, and token buckets.
@@ -291,7 +291,7 @@ Checked items are done on this branch; unchecked ones are known follow-ups.
 - [x] A resident Host can be reused through `DSH_URL`; after the Host restarts, the TUI logs in to it again through `DSH_URL_FILE` and reopens the Session, keeping the draft.
 - [x] Next-prompt suggestion: a dim guess in the empty composer that Right or Tab takes; the TUI keeps its Host plugin entry in the Web profile patch at each launch, idempotently, and `DSH_TUI_SUGGEST=off` turns it off.
 - [x] A blank row between the title and the conversation.
-- [x] `/loop` on Host Schedule: fixed intervals as one recurring task, and self-paced loops through the `loop_wakeup` Host plugin, whose Web profile entry the TUI keeps current like the suggestion plugin's.
+- [x] `/loop` on Host Schedule: fixed intervals as one recurring task, and self-paced loops through the `loop_wakeup` Host plugin, whose Web profile entry the TUI keeps current like the suggestion plugin's. `loop_wakeup` refuses to book runs for a prompt the Session already repeats on a fixed interval.
 - [ ] The Web frontend still lists the `tui-next-prompt` command records the TUI hides (outside `apps/tui`).
 - [ ] Move the suggestion plugin into its own package in a bundle, reached through a Remote service or a projection instead of a Host command.
 - [ ] `loop_wakeup` is registered at the Host root, so Web sessions on the same Host see it too; a self-paced loop has no 7-day end, and with a remote `DSH_URL` Host the plugin entry is not written, so only fixed loops work there.
