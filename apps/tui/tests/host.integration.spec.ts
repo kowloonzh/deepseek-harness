@@ -72,6 +72,7 @@ describe('dsh tui web-profile integration', () => {
     const client = await TuiRemoteClient.connect(host, {
       approval: async () => 'rejected',
       question: async () => ({ answers: [] }),
+      answers: () => true,
     })
     clients.push(client)
     return client

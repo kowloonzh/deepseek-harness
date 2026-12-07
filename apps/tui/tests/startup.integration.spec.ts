@@ -47,6 +47,7 @@ describe('terminal startup', () => {
       }, {
         approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
         question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+        answers: () => true,
         sessionStatus: (id, running) => { app?.setRunning(id, running) },
         sessionError: (id, message) => { app?.remoteError(id, message) },
       })
@@ -109,6 +110,7 @@ describe('terminal exit', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })

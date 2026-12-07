@@ -1132,34 +1132,55 @@ export class TuiApp {
     const progress = prompt.progress[prompt.questionIndex]
     if (progress === undefined) return
     const options = progress.question.options ?? []
-    if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
+    // Esc while typing goes back to the options; with none to go back to, it cancels.
+    const cancel = (key.ctrl && key.name === 'c')
+      || (key.name === 'escape' && (progress.mode === 'options' || options.length === 0))
+    if (cancel) {
       prompt.reject(new Error('question cancelled by user'))
       this.closeOverlay()
       return
     }
     if (progress.mode === 'custom') {
-      if (key.name === 'return' || key.name === 'enter') this.commitQuestion(prompt)
-      else if (key.name === 'backspace') progress.custom = Array.from(progress.custom).slice(0, -1).join('')
+      if (key.name === 'escape' && options.length > 0) {
+        progress.mode = 'options'
+        progress.index = options.length
+      } else if (key.name === 'return' || key.name === 'enter') {
+        if (progress.custom.trim() !== '' || options.length === 0) this.commitQuestion(prompt)
+      } else if (key.name === 'backspace') progress.custom = Array.from(progress.custom).slice(0, -1).join('')
       else if (!key.ctrl && !key.meta && sequence !== '') progress.custom += sequence
       return
     }
-    if (key.name === 'up') progress.index = Math.max(0, progress.index - 1)
-    else if (key.name === 'down') progress.index = Math.min(Math.max(0, options.length - 1), progress.index + 1)
-    else if (key.name === 'space') {
-      const option = options[progress.index]
-      if (option !== undefined) {
-        if (progress.question.multiSelect === true) {
-          if (progress.selected.has(option.label)) progress.selected.delete(option.label)
-          else progress.selected.add(option.label)
-        } else {
-          progress.selected.clear()
-          progress.selected.add(option.label)
-        }
+    // Rows are the options, then one free-text row, as in Claude Code's prompt.
+    const multi = progress.question.multiSelect === true
+    const choose = (index: number): void => {
+      progress.index = index
+      const option = options[index]
+      if (option === undefined) {
+        progress.mode = 'custom'
+        return
       }
-    } else if (key.name === 'tab') {
-      progress.mode = 'custom'
-    } else if (key.name === 'return' || key.name === 'enter') {
+      if (multi) {
+        if (progress.selected.has(option.label)) progress.selected.delete(option.label)
+        else progress.selected.add(option.label)
+        return
+      }
+      progress.selected.clear()
+      progress.selected.add(option.label)
       this.commitQuestion(prompt)
+    }
+    const digit = /^[1-9]$/u.test(sequence) && !key.ctrl && !key.meta ? Number(sequence) - 1 : undefined
+    if (key.name === 'up') progress.index = Math.max(0, progress.index - 1)
+    else if (key.name === 'down') progress.index = Math.min(options.length, progress.index + 1)
+    else if (digit !== undefined && digit <= options.length) choose(digit)
+    else if (key.name === 'space' && multi && progress.index < options.length) choose(progress.index)
+    else if (key.name === 'tab') progress.mode = 'custom'
+    else if (key.name === 'return' || key.name === 'enter') {
+      if (!multi || progress.index === options.length) choose(progress.index)
+      else {
+        const option = options[progress.index]
+        if (progress.selected.size === 0 && option !== undefined) progress.selected.add(option.label)
+        this.commitQuestion(prompt)
+      }
     }
   }
 
@@ -2480,6 +2501,15 @@ export class TuiApp {
     const index = this.queuedInteractions.indexOf(prompt as ApprovalPrompt | QuestionPrompt)
     if (index >= 0) this.queuedInteractions.splice(index, 1)
     if (this.overlay === prompt) this.closeOverlay()
+  }
+
+  /**
+   * Whether the terminal currently shows this Session, and so answers its prompts.
+   * @param sessionId - Session that raised an approval or question.
+   * @returns true for the Session on screen.
+   */
+  showsSession(sessionId: SessionId): boolean {
+    return this.state.sessionId === sessionId
   }
 
   /** Update the running indicator from the Host's Session status event. */
