@@ -129,6 +129,12 @@ const STATUS_ROWS = 1
 const GAP_ROWS = 1
 /** Most slash suggestions shown at once. */
 const SLASH_MENU_ROWS = 6
+/** Slash menu rows start this far in, clear of the composer border. */
+const SLASH_MENU_INDENT = '  '
+/** Cells between the command column and its description. */
+const SLASH_MENU_COLUMN_GAP = 4
+/** The highlighted slash suggestion's color: a soft blue, as Claude Code marks its choice. */
+const SLASH_MENU_ACCENT = `${ESC}38;5;111m`
 
 /**
  * Tallest the bottom pane may grow: two thirds of the conversation area, but never under eight
@@ -560,15 +566,25 @@ function slashMenuLines(
   loading: boolean,
   width: number,
 ): string[] {
-  if (suggestions.length === 0) return loading ? [`${DIM}${messages.loadingCommands}${RESET}`] : []
+  if (suggestions.length === 0) return loading ? [`${SLASH_MENU_INDENT}${DIM}${messages.loadingCommands}${RESET}`] : []
   const max = SLASH_MENU_ROWS
   const start = Math.min(Math.max(0, selected - Math.floor(max / 2)), Math.max(0, suggestions.length - max))
+  // One name column for the whole list, so it stays put while the window scrolls.
+  const longest = Math.max(...suggestions.map(suggestion => displayWidth(`/${suggestion.name}`)))
+  const lead = displayWidth(SLASH_MENU_INDENT) + 2
+  const nameWidth = Math.max(8, Math.min(longest, Math.floor((width - lead) * 0.4)))
+  const descriptionWidth = width - lead - nameWidth - SLASH_MENU_COLUMN_GAP
   return suggestions.slice(start, start + max).map((suggestion, offset) => {
-    const index = start + offset
-    const marker = index === selected ? `${CYAN}❯${RESET}` : ' '
-    const source = suggestion.source === 'skill' ? ` ${DIM}[skill]${RESET}` : ''
-    const description = suggestion.description === '' ? '' : ` ${DIM}${suggestion.description}${RESET}`
-    return `${marker} ${fitAnsi(`/${suggestion.name}${description}${source}`, Math.max(1, width - 2))}`
+    const active = start + offset === selected
+    const name = fit(`/${suggestion.name}`, nameWidth)
+    const padding = ' '.repeat(Math.max(0, nameWidth - displayWidth(name)) + SLASH_MENU_COLUMN_GAP)
+    const detail = `${suggestion.description}${suggestion.source === 'skill' ? ' [skill]' : ''}`.trim()
+    const description = detail === '' || descriptionWidth < 8 ? '' : fit(detail, descriptionWidth)
+    const marker = active ? `${SLASH_MENU_ACCENT}${BOLD}❯${RESET} ` : '  '
+    const row = active
+      ? `${SLASH_MENU_ACCENT}${BOLD}${name}${RESET}${padding}${SLASH_MENU_ACCENT}${description}${RESET}`
+      : `${name}${padding}${DIM}${description}${RESET}`
+    return `${SLASH_MENU_INDENT}${marker}${row}`
   })
 }
 

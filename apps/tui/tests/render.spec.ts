@@ -418,8 +418,29 @@ describe('terminal rendering', () => {
       slashLoading: false,
       overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined,
     }).text)
-    expect(frame).toContain('❯ /icai Research workflow [skill]')
-    expect(frame).toContain('/install Install something')
+    expect(frame).toMatch(/^ {2}❯ \/icai {4,}Research workflow \[skill\]/mu)
+    expect(frame).toMatch(/^ {4}\/install {4,}Install something/mu)
+    // Both descriptions start in one column.
+    const rows = frame.split('\n')
+    const column = (text: string) => rows.find(row => row.includes(text))?.indexOf(text)
+    expect(column('Research workflow')).toBe(column('Install something'))
+  })
+
+  it('marks the selected slash suggestion with its own color and weight', () => {
+    const raw = renderView({
+      rows: 24, columns: 100, state: initialTranscript(), input: '/', cursor: 1,
+      slashSuggestions: [
+        { name: 'model', description: 'Choose the model', source: 'command' },
+        { name: 'loop', description: 'Repeat a prompt', source: 'command' },
+      ],
+      slashSuggestionIndex: 1,
+      slashLoading: false,
+      overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined,
+    }).text
+    const styled = (text: string) => new RegExp(`\u001b\\[[0-9;]*m${text.replace('/', '\\/')}`, 'u').test(raw)
+    expect(styled('/loop')).toBe(true)
+    expect(styled('Repeat a prompt')).toBe(true)
+    expect(styled('/model')).toBe(false)
   })
 
   it('repaints only changed cells for incremental scroll frames', async () => {
@@ -833,7 +854,7 @@ describe('terminal rendering', () => {
     const composer = closed.findIndex(line => line.startsWith('╭'))
     expect(opened.findIndex(line => line.startsWith('╭'))).toBe(composer)
     // The four menu rows replace the gap and the three transcript rows above it; nothing else moves.
-    expect(opened.slice(composer - 4, composer).map(line => line.trim().replace(/^❯ /u, ''))).toEqual(['/cmd0 d', '/cmd1 d', '/cmd2 d', '/cmd3 d'])
+    expect(opened.slice(composer - 4, composer).map(line => line.trim().replace(/^❯ /u, '').replace(/ +/gu, ' '))).toEqual(['/cmd0 d', '/cmd1 d', '/cmd2 d', '/cmd3 d'])
     expect(opened.slice(0, composer - 4)).toEqual(closed.slice(0, composer - 4))
     expect(opened.slice(composer)).toEqual(closed.slice(composer))
     // A covered row is not selectable.
