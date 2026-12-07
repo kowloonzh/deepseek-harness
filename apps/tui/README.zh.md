@@ -251,7 +251,7 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 输入框按键：Enter 发送（运行中的轮次在下一个 step 读取），Ctrl+Enter 中断并发送，Esc 中断，Esc Esc 回溯，Alt+Up 召回，大段粘贴折叠为占位符。
 - [x] 待发送区和 `/queue`；Host 自己排入的消息（例如后台任务完成）显示为 `notice:`，不再当成 steer。
 - [x] `!` 开头的行作为一次性 shell 命令运行。
-- [x] 斜杠补全覆盖本地命令、Host 命令和 skill，并支持 `@path` 补全。
+- [x] 斜杠补全覆盖本地命令、Host 命令和 skill，并支持 `@path` 补全；菜单把命令名和说明对齐成两列，选中行参考 Claude Code 用强调色加粗显示。
 - [x] `/model` 同时选择模型和推理强度。
 - [x] 状态行显示模型、cwd、上下文、缓存命中率、整个会话的轮数和步数，以及 magpie 订阅额度。
 - [x] `/status` 改为分页签（Status、Stats、Context）；Stats 页包含模型和工具用时、首 token 平均用时、输出速度和 token 分项。
@@ -261,7 +261,7 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 可以通过 `DSH_URL` 复用常驻 Host；Host 重启后，TUI 通过 `DSH_URL_FILE` 重新登录并重新打开会话，草稿保留。
 - [x] 下一条输入建议：空输入框中灰显模型的猜测，按右箭头或 Tab 填入；TUI 每次启动时幂等地在 Web profile patch 中维护其 Host 插件条目，`DSH_TUI_SUGGEST=off` 可关闭。
 - [x] 标题和对话之间留一个空行。
-- [x] 基于 Host Schedule 的 `/loop`：固定间隔对应一个周期性任务，自定节奏通过 `loop_wakeup` Host 插件实现，TUI 像维护建议插件那样维护它的 Web profile 条目。
+- [x] 基于 Host Schedule 的 `/loop`：固定间隔对应一个周期性任务，自定节奏通过 `loop_wakeup` Host 插件实现，TUI 像维护建议插件那样维护它的 Web profile 条目。会话中已有相同提示词的固定间隔循环时，`loop_wakeup` 会拒绝再预约。
 - [ ] Web 前端仍会显示 TUI 已隐藏的 `tui-next-prompt` 命令记录（不在 `apps/tui` 范围内）。
 - [ ] 把建议插件移到 bundle 中的独立包，改用 Remote 服务或 projection 而不是 Host 命令。
 - [ ] `loop_wakeup` 注册在 Host 根上，同一 Host 上的 Web 会话也能看到它；自定节奏的循环没有 7 天上限；Host 通过远程 `DSH_URL` 提供时不会写入插件条目，只能使用固定间隔的循环。
