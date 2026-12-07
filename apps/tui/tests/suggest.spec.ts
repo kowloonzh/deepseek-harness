@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ensureNextPromptEntry, entryBlock, webProfilePatchPath, withEntry } from '../src/suggest.ts'
+import { LOOP_ENTRY, ensureHostPluginEntry, ensureNextPromptEntry, entryBlock, webProfilePatchPath, withEntry } from '../src/suggest.ts'
 import { Config, suggestionFromOutput, transcriptText } from '../src/host/next-prompt.ts'
 
 const EXISTING = '# operator notes\n- id: llm-pi-ai # magpie\n  config:\n    key: kept\n'
@@ -79,6 +79,22 @@ describe('next-prompt profile entry', () => {
 
   it('adds a newline before the block when the patch lacks a final one', () => {
     expect(withEntry('- id: a', '/p.js').text).toBe(`- id: a\n${entryBlock('/p.js')}`)
+  })
+})
+
+describe('loop tool profile entry', () => {
+  it('keeps its own block beside the next-prompt block', () => {
+    const { env, path } = profileHome(EXISTING)
+    expect(ensureNextPromptEntry('/opt/tui/lib/host/next-prompt.js', undefined, env)).toBe('added')
+    expect(ensureHostPluginEntry(LOOP_ENTRY, '/opt/tui/lib/host/loop.js', undefined, env)).toBe('added')
+    expect(ensureHostPluginEntry(LOOP_ENTRY, '/opt/tui/lib/host/loop.js', undefined, env)).toBe('unchanged')
+    expect(ensureHostPluginEntry(LOOP_ENTRY, '/new/lib/host/loop.js', undefined, env)).toBe('updated')
+    const text = readFileSync(path, 'utf8')
+    expect(text.startsWith(EXISTING)).toBe(true)
+    expect(text).toContain('name: "/opt/tui/lib/host/next-prompt.js"')
+    expect(text).toContain('name: "/new/lib/host/loop.js"')
+    expect(text).not.toContain('/opt/tui/lib/host/loop.js')
+    expect(text.split(LOOP_ENTRY.begin)).toHaveLength(2)
   })
 })
 
