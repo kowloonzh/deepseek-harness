@@ -2,12 +2,12 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import type {
-  ModelCatalog,
   RemoteResult,
   SessionFollowFrame,
   SessionId,
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {
   ConnectionHandle,
@@ -262,7 +262,7 @@ export class TuiRemoteClient {
 
   /** Read the routed model catalog. */
   async modelCatalog(): Promise<ModelCatalog> {
-    return unwrap(await this.context.remote.session.modelCatalog(), 'model catalog')
+    return unwrap(await this.context.remote.models.catalog(), 'model catalog')
   }
 
   /** Select a model for the current Session. */
