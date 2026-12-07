@@ -10,7 +10,11 @@ import type {
   SessionQueuedItem,
   SessionState,
 } from '@deepseek-ai/dsh-api-session-controller/types'
+import { promptOfRunText, scheduledPrompts } from './loop.ts'
 import { NEXT_PROMPT_COMMAND } from './suggest.ts'
+
+/** Leads a transcript line that a Host schedule delivered, such as a `/loop` run. */
+export const SCHEDULED_MARK = '⏰'
 
 /** Kinds rendered in the terminal conversation. */
 export type TranscriptKind = 'user' | 'assistant' | 'reasoning' | 'tool' | 'system' | 'error' | 'turn'
@@ -437,8 +441,16 @@ function applyEvent(
   if (data === undefined) return items
   if (event.type === 'user/message') {
     const source = recordValue(data.source)
+    if (source?.kind === 'schedule') {
+      // A scheduled run, such as one of a `/loop`: shown as the prompt it repeats, not as the
+      // Host's framing, and never a fork point since the operator did not type it here.
+      const prompts = scheduledPrompts(messageBlocks(data.content).text)
+      if (prompts === undefined || prompts.length === 0) return items
+      return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text: prompts.map(prompt => `${SCHEDULED_MARK} ${prompt}`).join('\n') }]
+    }
     if (source?.kind !== 'user' && source?.kind !== 'retry') return items
-    const text = messageBlocks(data.content).text
+    // The first run of a self-paced `/loop` shows as its prompt, without the model's instruction.
+    const text = promptOfRunText(messageBlocks(data.content).text)
     if (text.trim() === '') return items
     return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text, forkSeq: forkSeqFor(items, event.seq, boundarySeq) }]
   }

@@ -28,6 +28,12 @@
       "path": "../../packages/client/connection/tsconfig.client.json"
     },
     {
+      "path": "../../packages/core/agent"
+    },
+    {
+      "path": "../../packages/core/tools"
+    },
+    {
       "path": "../../packages/interaction/user-approval"
     },
     {
@@ -35,6 +41,12 @@
     },
     {
       "path": "../../packages/llm/llm"
+    },
+    {
+      "path": "../../packages/schedule/schedule"
+    },
+    {
+      "path": "../../packages/subagent/subagent"
     },
     {
       "path": "../../packages/typert/registry"

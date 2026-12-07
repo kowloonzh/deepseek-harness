@@ -1,0 +1,252 @@
+/**
+ * `/loop`: run one prompt again and again in the current Session, on a fixed interval or at a
+ * pace the model picks, over the Host Schedule service.
+ *
+ * A fixed loop is one recurring Host task that ends 7 days after it starts. A self-paced loop
+ * is a chain of one-shot Host tasks: each run ends with the model calling `loop_wakeup`, which
+ * books the next run. Both deliver to the Session that started them and are recognized by the
+ * title prefix {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share.
+ */
+
+import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ScheduleCatalogEntry, ScheduleCreateRequest } from '@deepseek-ai/dsh-schedule/client'
+
+/** Title prefix of every Host task that belongs to a `/loop`. */
+export const LOOP_TITLE_PREFIX = '/loop · '
+/** Title prefix of the pending run of a self-paced loop. */
+export const SELF_PACED_TITLE_PREFIX = `${LOOP_TITLE_PREFIX}self-paced · `
+/** The model tool that books the next run of a self-paced loop. */
+export const LOOP_WAKEUP_TOOL = 'loop_wakeup'
+/** Shortest wait between two self-paced runs, in seconds; also the Host's per-task delivery floor. */
+export const MIN_WAKEUP_SECONDS = 60
+/** Longest wait between two self-paced runs, in seconds. */
+export const MAX_WAKEUP_SECONDS = 3600
+/** How long a fixed loop keeps running, in milliseconds. */
+export const FIXED_LOOP_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Schedule task titles are bounded by the Host. */
+const MAX_TITLE_CHARS = 120
+const SECONDS: Readonly<Record<string, number>> = { s: 1, m: 60, h: 3600, d: 86_400 }
+const LEADING_INTERVAL = /^(\d+)([smhd])$/u
+const TRAILING_INTERVAL = /\s+every\s+(\d+\s*)?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\s*$/iu
+
+/** What one `/loop` line asks for. */
+export type LoopCommand =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'stop'; readonly which: 'all' | number }
+  /** `intervalSeconds` is undefined for a self-paced loop. */
+  | { readonly kind: 'start'; readonly prompt: string; readonly intervalSeconds?: number }
+  | { readonly kind: 'invalid'; readonly message: string }
+
+/**
+ * Read the text after `/loop`.
+ *
+ * The interval is a leading token such as `5m` (units `s`, `m`, `h`, `d`) or a trailing clause
+ * such as `every 2 hours`; without one the loop is self-paced. `stop` alone, with `all`, or with
+ * a list number stops loops instead.
+ * @param args - text after `/loop`, untrimmed.
+ * @returns the parsed request.
+ */
+export function parseLoopCommand(args: string): LoopCommand {
+  const text = args.trim()
+  if (text === '') return { kind: 'list' }
+  const stop = /^stop(?:\s+(all|\d+))?$/iu.exec(text)
+  if (stop !== null) {
+    const which = stop[1]
+    return { kind: 'stop', which: which === undefined || which.toLowerCase() === 'all' ? 'all' : Number(which) }
+  }
+  const [first = '', ...rest] = text.split(/\s+/u)
+  const leading = LEADING_INTERVAL.exec(first)
+  if (leading !== null) {
+    return start(rest.join(' '), Number(leading[1]) * (SECONDS[leading[2] ?? 's'] ?? 1))
+  }
+  const trailing = TRAILING_INTERVAL.exec(text)
+  if (trailing !== null) {
+    const count = trailing[1] === undefined ? 1 : Number(trailing[1].trim())
+    // Every unit spelling starts with its one-letter form.
+    const unit = (trailing[2] ?? 's').toLowerCase().charAt(0)
+    return start(text.slice(0, trailing.index), count * (SECONDS[unit] ?? 1))
+  }
+  return start(text, undefined)
+}
+
+function start(prompt: string, intervalSeconds: number | undefined): LoopCommand {
+  const text = prompt.trim()
+  if (text === '') return { kind: 'invalid', message: 'Usage: /loop [interval] <prompt>, for example /loop 5m check the build' }
+  if (text.startsWith('/')) {
+    return { kind: 'invalid', message: 'A loop repeats a prompt; it cannot repeat a slash command in the TUI' }
+  }
+  if (intervalSeconds === undefined) return { kind: 'start', prompt: text }
+  if (intervalSeconds <= 0) return { kind: 'invalid', message: 'The loop interval must be longer than zero' }
+  return { kind: 'start', prompt: text, intervalSeconds }
+}
+
+/**
+ * The interval a fixed loop actually uses: whole minutes, at least one, since the Host delivers
+ * one task at most once a minute.
+ * @param seconds - the requested interval.
+ * @returns the interval in minutes.
+ */
+export function loopIntervalMinutes(seconds: number): number {
+  return Math.max(1, Math.ceil(seconds / 60))
+}
+
+/**
+ * A short label for an interval in minutes, such as `5m`, `2h`, or `1d`.
+ * @param minutes - the interval.
+ * @returns the label.
+ */
+export function intervalLabel(minutes: number): string {
+  if (minutes % 1440 === 0) return `${String(minutes / 1440)}d`
+  if (minutes % 60 === 0) return `${String(minutes / 60)}h`
+  return `${String(minutes)}m`
+}
+
+/**
+ * The Host task title of a loop: the prefix, the pace, and the start of the prompt.
+ * @param pace - `every 5m` or `self-paced`.
+ * @param prompt - the repeated prompt.
+ * @returns a title within the Host's length bound.
+ */
+export function loopTitle(pace: string, prompt: string): string {
+  const head = `${LOOP_TITLE_PREFIX}${pace} · `
+  const summary = prompt.replace(/\s+/gu, ' ').trim()
+  const room = MAX_TITLE_CHARS - Array.from(head).length
+  const chars = Array.from(summary)
+  return head + (chars.length <= room ? summary : `${chars.slice(0, room - 1).join('')}…`)
+}
+
+/**
+ * The request that creates a fixed loop: a recurring task delivering `prompt` to `sessionId`
+ * every interval after now, until 7 days from now.
+ * @param prompt - the repeated prompt.
+ * @param intervalSeconds - the requested interval.
+ * @param sessionId - the Session that receives each run.
+ * @param now - the start time in epoch milliseconds.
+ * @returns the Schedule create request.
+ */
+export function fixedLoopRequest(prompt: string, intervalSeconds: number, sessionId: SessionId, now: number): ScheduleCreateRequest {
+  const minutes = loopIntervalMinutes(intervalSeconds)
+  const rrule = [
+    `DTSTART:${rruleInstant(now)}`,
+    `RRULE:FREQ=MINUTELY;INTERVAL=${String(minutes)};UNTIL=${rruleInstant(now + FIXED_LOOP_LIFETIME_MS)}`,
+  ].join('\n')
+  return {
+    title: loopTitle(`every ${intervalLabel(minutes)}`, prompt),
+    prompt,
+    timing: { kind: 'rrule', rrule },
+    target: { kind: 'session', sessionId },
+  }
+}
+
+/**
+ * The text of one self-paced run: the prompt, then how to keep the loop going or end it.
+ * The TUI sends it for the first run and `loop_wakeup` books it for every later one.
+ * @param prompt - the repeated prompt.
+ * @returns model-visible text.
+ */
+export function selfPacedRunText(prompt: string): string {
+  return [
+    prompt,
+    '',
+    `(This prompt runs in a /loop with no fixed interval. When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt`,
+    `unchanged and a delay_seconds from ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)} that fits what you are waiting for,`,
+    'or call it with stop: true when the work is complete or no longer needs repeating.)',
+  ].join('\n')
+}
+
+/**
+ * The repeated prompt inside a self-paced run's text, for display.
+ * @param text - a run text, or any other prompt.
+ * @returns the prompt alone; other text unchanged.
+ */
+export function promptOfRunText(text: string): string {
+  const marker = text.indexOf('\n\n(This prompt runs in a /loop with no fixed interval.')
+  return marker < 0 ? text : text.slice(0, marker)
+}
+
+/**
+ * The active loops of one Session, soonest run first.
+ * @param catalog - every Host task.
+ * @param sessionId - the Session.
+ * @returns its loop tasks.
+ */
+export function sessionLoops(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
+  return catalog
+    .filter(entry => entry.status === 'active'
+      && entry.target.kind === 'session'
+      && entry.target.sessionId === sessionId
+      && entry.title.startsWith(LOOP_TITLE_PREFIX))
+    .sort((left, right) => Date.parse(left.scheduledAt) - Date.parse(right.scheduledAt))
+}
+
+/**
+ * One line per loop for `/loop`, numbered for `/loop stop <n>`.
+ * @param loops - the Session's loops, in list order.
+ * @param now - the current time in epoch milliseconds.
+ * @returns the listing.
+ */
+export function describeLoops(loops: readonly ScheduleCatalogEntry[], now: number): string {
+  if (loops.length === 0) return 'No loops in this session. Start one with /loop [interval] <prompt>'
+  return [
+    ...loops.map((entry, index) => {
+      const label = entry.title.slice(LOOP_TITLE_PREFIX.length)
+      return `${String(index + 1)}. ${label}  (next run ${untilLabel(Date.parse(entry.scheduledAt) - now)})`
+    }),
+    '',
+    'Stop one with /loop stop <n>, or all with /loop stop',
+  ].join('\n')
+}
+
+function untilLabel(ms: number): string {
+  if (ms <= 0) return 'now'
+  const minutes = Math.ceil(ms / 60_000)
+  if (minutes < 60) return `in ${String(minutes)}m`
+  const hours = Math.floor(minutes / 60)
+  return `in ${String(hours)}h${minutes % 60 === 0 ? '' : `${String(minutes % 60)}m`}`
+}
+
+/**
+ * The prompt a scheduled message carries, for the transcript. Schedule frames a delivery as
+ * `[SCHEDULE REMINDER]` with a `reminder_prompt_json:` line, or as a batch with `reminders_json:`.
+ * @param text - the delivered message text.
+ * @returns the prompts it carries, or undefined when the text is not a schedule framing.
+ */
+export function scheduledPrompts(text: string): string[] | undefined {
+  const lines = text.split('\n')
+  if (lines[0] === '[SCHEDULE REMINDER]') {
+    const prompt = framedJson(lines, 'reminder_prompt_json: ')
+    return typeof prompt === 'string' ? [promptOfRunText(prompt)] : undefined
+  }
+  if (lines[0] === '[SCHEDULE REMINDER BATCH]') {
+    const items = framedJson(lines, 'reminders_json: ')
+    if (!Array.isArray(items)) return undefined
+    return items.flatMap((item: unknown) => {
+      if (typeof item !== 'object' || item === null || !('reminder_prompt' in item)) return []
+      const prompt = item.reminder_prompt
+      return typeof prompt === 'string' ? [promptOfRunText(prompt)] : []
+    })
+  }
+  return undefined
+}
+
+function framedJson(lines: readonly string[], label: string): unknown {
+  const line = lines.find(item => item.startsWith(label))
+  if (line === undefined) return undefined
+  try {
+    return JSON.parse(line.slice(label.length))
+  } catch (error) {
+    // Malformed framing JSON reads as no prompt; the transcript then shows nothing for it.
+    void error
+    return undefined
+  }
+}
+
+/**
+ * An RFC 5545 UTC date-time, whole seconds: `20261207T030405Z`.
+ * @param ms - epoch milliseconds.
+ * @returns the instant.
+ */
+function rruleInstant(ms: number): string {
+  return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}/u, '')
+}

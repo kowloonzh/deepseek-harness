@@ -9,7 +9,7 @@ import {
   type WebHost,
 } from './host.ts'
 import { TuiRemoteClient, type RemoteInteractionHandlers } from './remote.ts'
-import { bundledPluginPath, ensureNextPromptEntry, SUGGEST_ENV } from './suggest.ts'
+import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, LOOP_ENTRY, SUGGEST_ENV } from './suggest.ts'
 
 /** Inputs supplied by the CLI launcher and overridable by tests. */
 export interface RunTuiOptions {
@@ -83,6 +83,7 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
       sessionError: (sessionId, message) => { app?.remoteError(sessionId, message) },
     }
     ensureSuggestions(options.env ?? process.env, configured)
+    ensureLoopTool(options.env ?? process.env, configured)
     // The host starts and connects behind the first frame instead of in front of it.
     const connecting = (async () => {
       host = configured === undefined || configured.trim() === ''
@@ -172,6 +173,24 @@ function ensureSuggestions(env: NodeJS.ProcessEnv, configured: string | undefine
     ensureNextPromptEntry(plugin, undefined, env)
   } catch {
     // The profile stays as it was; the TUI runs without suggestions.
+  }
+}
+
+/**
+ * Keep the Web profile loading the `/loop` wakeup tool, for a Host on this machine. A failure
+ * only costs self-paced loops, so it never stops the TUI.
+ * @param env - launcher environment.
+ * @param configured - the DSH_URL in use, if any.
+ */
+function ensureLoopTool(env: NodeJS.ProcessEnv, configured: string | undefined): void {
+  if (configured !== undefined && configured.trim() !== '' && !isLoopback(configured)) return
+  const plugin = bundledPluginPath(import.meta.url, LOOP_ENTRY)
+  if (plugin === undefined) return
+  try {
+    ensureHostPluginEntry(LOOP_ENTRY, plugin, undefined, env)
+  } catch (error) {
+    // The profile stays as it was; a self-paced loop then finds no wakeup tool.
+    void error
   }
 }
 
