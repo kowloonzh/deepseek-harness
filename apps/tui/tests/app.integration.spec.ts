@@ -60,6 +60,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })
@@ -160,6 +161,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })
@@ -219,6 +221,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: () => Promise.resolve('rejected'),
       question: () => Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: () => {},
       sessionError: () => {},
     })
@@ -306,6 +309,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })
@@ -362,6 +366,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })
@@ -429,6 +434,7 @@ describe('terminal prompt lifecycle', () => {
     }, {
       approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
       question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      answers: () => true,
       sessionStatus: (id, running) => { app?.setRunning(id, running) },
       sessionError: (id, message) => { app?.remoteError(id, message) },
     })
