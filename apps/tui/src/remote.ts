@@ -8,6 +8,7 @@ import type {
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
+import type { ScheduleCatalogEntry, ScheduleCreateRequest, ScheduleId } from '@deepseek-ai/dsh-schedule/client'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {
   ConnectionHandle,
@@ -263,6 +264,31 @@ export class TuiRemoteClient {
   /** Read the routed model catalog. */
   async modelCatalog(): Promise<ModelCatalog> {
     return unwrap(await this.context.remote.models.catalog(), 'model catalog')
+  }
+
+  /**
+   * Read every Host scheduled task, without activating any target Session.
+   * @returns the tasks.
+   */
+  async scheduleCatalog(): Promise<readonly ScheduleCatalogEntry[]> {
+    return unwrap(await this.context.remote.schedule.catalog(), 'schedule catalog')
+  }
+
+  /**
+   * Create one Host scheduled task.
+   * @param request - title, prompt, timing, and target.
+   * @returns the stored task.
+   */
+  async createSchedule(request: ScheduleCreateRequest): Promise<ScheduleCatalogEntry> {
+    return unwrap(await this.context.remote.schedule.create(request), 'schedule create')
+  }
+
+  /**
+   * Delete one Host scheduled task. A task already gone counts as deleted.
+   * @param id - the task.
+   */
+  async deleteSchedule(id: ScheduleId): Promise<void> {
+    unwrap(await this.context.remote.schedule.edit({ id, action: 'delete' }), 'schedule delete')
   }
 
   /** Select a model for the current Session. */

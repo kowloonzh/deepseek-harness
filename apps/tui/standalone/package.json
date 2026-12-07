@@ -27,6 +27,7 @@
     "bin/dsh-tui.js",
     "lib/index.js",
     "lib/host/next-prompt.js",
+    "lib/host/loop.js",
     "overlays",
     "LICENSE",
     "README.md"

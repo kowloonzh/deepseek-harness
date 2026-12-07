@@ -243,6 +243,7 @@ The first version implements:
 - `/help`, `/new`, `/resume`, `/model`, `/compact`, `/status`, and `/exit` (alias `/quit`);
 - queue/steer delivery, pending-message management, and Alt+Up recall;
 - `/queue`, `/retry`, and `/context` for pending input, failed-turn continuation, and context details;
+- `/loop [interval] <prompt>` repeats a prompt in the current Session: with an interval (`5m`, `2h`, or a trailing `every 10 minutes`) it is a recurring Host Schedule task rounded up to whole minutes that runs at once and ends after 7 days; without one the model books each next run between 1 minute and 1 hour away through the `loop_wakeup` tool, or ends the loop. `/loop` lists the Session's loops and `/loop stop [n]` stops one or all. Loops a TUI started are deleted when it exits, and a TUI opening a Session that still has loops says so. Loops repeat prompts, not slash commands;
 - `/status` as a tabbed panel (←/→ or Tab switch, Esc closes): Status for the Session's identity and settings, Stats for whole-Session conversation figures, and Context for the context-window breakdown, which `/context` opens directly;
 - `/export` to save the Session as Markdown under `$DSH_HOME/exports/` and print the file path (`/export zip` for the raw log ZIP with subagents and attachments, `/export <path>` to choose the file);
 - command and `@path` completion;
@@ -290,8 +291,10 @@ Checked items are done on this branch; unchecked ones are known follow-ups.
 - [x] A resident Host can be reused through `DSH_URL`; after the Host restarts, the TUI logs in to it again through `DSH_URL_FILE` and reopens the Session, keeping the draft.
 - [x] Next-prompt suggestion: a dim guess in the empty composer that Right or Tab takes; the TUI keeps its Host plugin entry in the Web profile patch at each launch, idempotently, and `DSH_TUI_SUGGEST=off` turns it off.
 - [x] A blank row between the title and the conversation.
+- [x] `/loop` on Host Schedule: fixed intervals as one recurring task, and self-paced loops through the `loop_wakeup` Host plugin, whose Web profile entry the TUI keeps current like the suggestion plugin's.
 - [ ] The Web frontend still lists the `tui-next-prompt` command records the TUI hides (outside `apps/tui`).
 - [ ] Move the suggestion plugin into its own package in a bundle, reached through a Remote service or a projection instead of a Host command.
+- [ ] `loop_wakeup` is registered at the Host root, so Web sessions on the same Host see it too; a self-paced loop has no 7-day end, and with a remote `DSH_URL` Host the plugin entry is not written, so only fixed loops work there.
 
 ## Herdr
 

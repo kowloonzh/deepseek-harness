@@ -1,0 +1,61 @@
+/** The `loop_wakeup` Host plugin loaded through a Web profile overlay, booking and ending self-paced runs. */
+
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
+import { describe, expect, it } from 'vitest'
+import { launchWebScaffold } from '../../web/tests/scaffold.ts'
+import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
+import { selfPacedRunText } from '../src/loop.ts'
+
+describe('loop_wakeup Host plugin', () => {
+  it('replaces the pending run of the calling Session and cancels it on stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
+    const overlay = join(directory, 'loop.overlay.yml')
+    await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
+    const host = await launchWebScaffold({ compareReplaySession: false, extraOverlayPath: overlay })
+    try {
+      const { ctx } = host
+      const sessionId = brandString<SessionId>('tui-loop-wakeup')
+      const { agent } = await ctx.agents.create({ sessionId })
+      expect(ctx.tools.get('loop_wakeup', agent)).toBeDefined()
+      let sequence = 0
+      const call = async (args: Record<string, unknown>) => {
+        const batch = await ctx.tools.execute({
+          agent,
+          signal: new AbortController().signal,
+          calls: [{ type: 'tool-call', id: brandString<ToolCallId>(`wakeup-${String(++sequence)}`), name: 'loop_wakeup', arguments: JSON.stringify(args) }],
+        })
+        return batch.results[0]?.result
+      }
+      const pending = async () => (await ctx.schedule.catalog())
+        .filter(entry => entry.status === 'active' && entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+
+      const first = await call({ prompt: 'watch the deploy', delay_seconds: 5, reason: 'deploy in progress' })
+      expect(first.isError).toBe(false)
+      expect(first.value).toMatchObject({ scheduled: true, delaySeconds: 60 })
+      const booked = await pending()
+      expect(booked.map(entry => [entry.title, entry.prompt])).toEqual([
+        ['/loop · self-paced · watch the deploy', selfPacedRunText('watch the deploy')],
+      ])
+
+      const second = await call({ prompt: 'watch the deploy', delay_seconds: 1800, reason: 'nothing soon' })
+      expect(second.value).toMatchObject({ scheduled: true, delaySeconds: 1800 })
+      const rebooked = await pending()
+      expect(rebooked).toHaveLength(1)
+      expect(rebooked[0]?.id).not.toBe(booked[0]?.id)
+
+      expect((await call({ prompt: '  ', delay_seconds: 60, reason: 'x' })).value).toMatchObject({ code: 'invalid_prompt' })
+      expect(await pending()).toHaveLength(1)
+
+      expect((await call({ prompt: '', stop: true, reason: 'deploy finished' })).value).toEqual({ stopped: true })
+      expect(await pending()).toEqual([])
+    } finally {
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+})

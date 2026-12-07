@@ -1,0 +1,138 @@
+/** `/loop` parsing, the Host tasks it creates, its listing, and how its runs read in the transcript. */
+
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
+import { describe, expect, it } from 'vitest'
+import {
+  describeLoops,
+  fixedLoopRequest,
+  loopTitle,
+  parseLoopCommand,
+  promptOfRunText,
+  scheduledPrompts,
+  selfPacedRunText,
+  sessionLoops,
+} from '../src/loop.ts'
+import { clampDelay } from '../src/host/loop.ts'
+
+const SESSION = brandString<SessionId>('session-a')
+const OTHER = brandString<SessionId>('session-b')
+
+function entry(title: string, scheduledAt: string, overrides: Partial<ScheduleCatalogEntry> = {}): ScheduleCatalogEntry {
+  return {
+    id: `task-${title}-${scheduledAt}`,
+    title,
+    prompt: 'p',
+    status: 'active',
+    scheduledAt,
+    target: { kind: 'session', sessionId: SESSION },
+    ...overrides,
+  } as ScheduleCatalogEntry
+}
+
+describe('parseLoopCommand', () => {
+  it('lists with no arguments and stops with stop, stop all, or stop n', () => {
+    expect(parseLoopCommand('  ')).toEqual({ kind: 'list' })
+    expect(parseLoopCommand('stop')).toEqual({ kind: 'stop', which: 'all' })
+    expect(parseLoopCommand(' STOP all ')).toEqual({ kind: 'stop', which: 'all' })
+    expect(parseLoopCommand('stop 2')).toEqual({ kind: 'stop', which: 2 })
+  })
+
+  it('reads a leading interval token', () => {
+    expect(parseLoopCommand('5m check the build')).toEqual({ kind: 'start', prompt: 'check the build', intervalSeconds: 300 })
+    expect(parseLoopCommand('2h  summarize')).toEqual({ kind: 'start', prompt: 'summarize', intervalSeconds: 7200 })
+    expect(parseLoopCommand('30s ping')).toEqual({ kind: 'start', prompt: 'ping', intervalSeconds: 30 })
+  })
+
+  it('reads a trailing every clause', () => {
+    expect(parseLoopCommand('check CI every 10 minutes')).toEqual({ kind: 'start', prompt: 'check CI', intervalSeconds: 600 })
+    expect(parseLoopCommand('check CI every hour')).toEqual({ kind: 'start', prompt: 'check CI', intervalSeconds: 3600 })
+  })
+
+  it('starts a self-paced loop without an interval', () => {
+    expect(parseLoopCommand('watch the deploy')).toEqual({ kind: 'start', prompt: 'watch the deploy' })
+  })
+
+  it('rejects an empty prompt, a slash command, and a zero interval', () => {
+    expect(parseLoopCommand('5m').kind).toBe('invalid')
+    expect(parseLoopCommand('5m /compact').kind).toBe('invalid')
+    expect(parseLoopCommand('0m ping').kind).toBe('invalid')
+  })
+})
+
+describe('fixed loop request', () => {
+  it('creates a minutely rrule that ends 7 days after now, rounding the interval up to whole minutes', () => {
+    const now = Date.parse('2026-12-07T03:04:05.678Z')
+    const request = fixedLoopRequest('check the build', 90, SESSION, now)
+    expect(request).toEqual({
+      title: '/loop · every 2m · check the build',
+      prompt: 'check the build',
+      timing: { kind: 'rrule', rrule: 'DTSTART:20261207T030405Z\nRRULE:FREQ=MINUTELY;INTERVAL=2;UNTIL=20261214T030405Z' },
+      target: { kind: 'session', sessionId: SESSION },
+    })
+  })
+
+  it('bounds the title and labels hour intervals', () => {
+    const title = loopTitle('every 1h', 'x'.repeat(300))
+    expect(Array.from(title)).toHaveLength(120)
+    expect(title.endsWith('…')).toBe(true)
+    expect(fixedLoopRequest('p', 3600, SESSION, 0).title).toBe('/loop · every 1h · p')
+  })
+})
+
+describe('self-paced runs', () => {
+  it('carries the prompt and the loop_wakeup instruction, and strips it for display', () => {
+    const text = selfPacedRunText('watch the deploy')
+    expect(text.startsWith('watch the deploy\n\n(This prompt runs in a /loop')).toBe(true)
+    expect(text).toContain('loop_wakeup')
+    expect(promptOfRunText(text)).toBe('watch the deploy')
+    expect(promptOfRunText('plain')).toBe('plain')
+  })
+
+  it('clamps the booked delay to 60-3600 seconds', () => {
+    expect(clampDelay(undefined)).toBe(60)
+    expect(clampDelay(5)).toBe(60)
+    expect(clampDelay(270.4)).toBe(270)
+    expect(clampDelay(99_999)).toBe(3600)
+  })
+})
+
+describe('session loops', () => {
+  it('keeps active loop tasks of the Session, soonest first', () => {
+    const catalog = [
+      entry('/loop · every 5m · b', '2026-12-07T04:00:00Z'),
+      entry('/loop · self-paced · a', '2026-12-07T03:10:00Z'),
+      entry('reminder', '2026-12-07T03:00:00Z'),
+      entry('/loop · every 5m · done', '2026-12-07T03:00:00Z', { status: 'ended' }),
+      entry('/loop · every 5m · other', '2026-12-07T03:00:00Z', { target: { kind: 'session', sessionId: OTHER } }),
+    ]
+    expect(sessionLoops(catalog, SESSION).map(item => item.title)).toEqual(['/loop · self-paced · a', '/loop · every 5m · b'])
+  })
+
+  it('numbers the listing for /loop stop', () => {
+    const now = Date.parse('2026-12-07T03:00:00Z')
+    expect(describeLoops([], now)).toContain('No loops')
+    const text = describeLoops([
+      entry('/loop · self-paced · a', '2026-12-07T03:10:00Z'),
+      entry('/loop · every 2h · b', '2026-12-07T05:30:00Z'),
+    ], now)
+    expect(text).toContain('1. self-paced · a  (next run in 10m)')
+    expect(text).toContain('2. every 2h · b  (next run in 2h30m)')
+    expect(text).toContain('/loop stop <n>')
+  })
+})
+
+describe('scheduledPrompts', () => {
+  it('reads one reminder and strips the self-paced instruction', () => {
+    const text = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch'))}`
+    expect(scheduledPrompts(text)).toEqual(['watch'])
+  })
+
+  it('reads a batch and ignores other text', () => {
+    const text = `[SCHEDULE REMINDER BATCH]\nreminders_json: ${JSON.stringify([{ reminder_prompt: 'a' }, { reminder_prompt: 'b' }, {}])}`
+    expect(scheduledPrompts(text)).toEqual(['a', 'b'])
+    expect(scheduledPrompts('hello')).toBeUndefined()
+    expect(scheduledPrompts('[SCHEDULE REMINDER]\nreminder_prompt_json: {')).toBeUndefined()
+  })
+})

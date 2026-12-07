@@ -411,4 +411,76 @@ describe('terminal prompt lifecycle', () => {
       await host.close()
     }
   }, 30_000)
+
+  it('starts, lists, and stops loops through the Host schedule, and deletes them on exit', async () => {
+    const host = await launchWebScaffold({ compareReplaySession: false })
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const stdin = input as NodeJS.ReadStream
+    const stdout = output as NodeJS.WriteStream
+    stdin.setRawMode = () => stdin
+    stdout.rows = 30
+    stdout.columns = 140
+    let text = ''
+    output.on('data', (chunk: Buffer) => { text += chunk.toString() })
+    let app: TuiApp | undefined
+    const connect = async (): Promise<TuiRemoteClient> => TuiRemoteClient.connect({
+      ...normalizeEntryUrl(host.authenticatedUrl), close: async () => {},
+    }, {
+      approval: request => app?.requestApproval(request) ?? Promise.resolve('rejected'),
+      question: request => app?.requestQuestion(request) ?? Promise.resolve({ answers: [] }),
+      sessionStatus: (id, running) => { app?.setRunning(id, running) },
+      sessionError: (id, message) => { app?.remoteError(id, message) },
+    })
+    const remote = await connect()
+    const observer = await connect()
+    const prompts: string[] = []
+    remote.prompt = async (_sessionId, content) => {
+      prompts.push(content.filter(part => part.type === 'text').map(part => part.text).join(''))
+    }
+    const sessionId = await remote.createSession(host.workspaceCwd)
+    const loopTitles = async (): Promise<string[]> => (await observer.scheduleCatalog())
+      .filter(entry => entry.status === 'active' && entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+      .map(entry => entry.title)
+    const running = TuiApp.run({
+      remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
+      onApp: (value) => { app = value },
+    })
+    const frame = (): string => (app?.screenLines() ?? []).join('\n')
+      .replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '')
+    try {
+      await expect.poll(() => text).toContain('deepseek-v4-flash')
+      input.write('/loop 5m check the build\r')
+      await expect.poll(frame).toContain('Loop started: every 5m')
+      expect(prompts).toEqual(['check the build'])
+      expect(await loopTitles()).toEqual(['/loop · every 5m · check the build'])
+
+      input.write('/loop\r')
+      await expect.poll(frame).toContain('1. every 5m · check the build  (next run in 5m)')
+
+      input.write('/loop stop 2\r')
+      await expect.poll(frame).toContain('No loop 2: this session has 1')
+      input.write('/loop stop\r')
+      await expect.poll(frame).toContain('Stopped 1 loop')
+      expect(await loopTitles()).toEqual([])
+
+      input.write('/loop watch the deploy\r')
+      await expect.poll(() => prompts).toHaveLength(2)
+      expect(prompts[1]).toMatch(/^watch the deploy\n\n\(This prompt runs in a \/loop with no fixed interval\..*loop_wakeup/su)
+
+      input.write('/loop check CI every 2 hours\r')
+      await expect.poll(loopTitles).toEqual(['/loop · every 2h · check CI'])
+    } finally {
+      input.write('\u0003/quit\r')
+      await running
+    }
+    try {
+      await expect.poll(loopTitles).toEqual([])
+    } finally {
+      await observer.close()
+      input.destroy()
+      output.destroy()
+      await host.close()
+    }
+  }, 60_000)
 })
