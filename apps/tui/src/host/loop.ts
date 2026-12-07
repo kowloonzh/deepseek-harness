@@ -1,0 +1,125 @@
+/**
+ * Host plugin behind the TUI's self-paced `/loop`: the `loop_wakeup` tool, with which the model
+ * books the next run of the loop or ends it.
+ *
+ * Each call replaces the calling Session's pending self-paced run with a one-shot Host Schedule
+ * task that delivers the run text back to that Session after `delay_seconds`, or with nothing when
+ * `stop` is set, so a Session never holds two pending wakeups. The TUI writes this plugin into the
+ * Web profile patch at the Host root; a root tool registration is inherited by every preset.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { ScheduleInputError } from '@deepseek-ai/dsh-schedule'
+import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import {
+  LOOP_WAKEUP_TOOL,
+  MAX_WAKEUP_SECONDS,
+  MIN_WAKEUP_SECONDS,
+  SELF_PACED_TITLE_PREFIX,
+  loopTitle,
+  selfPacedRunText,
+  sessionLoops,
+} from '../loop.ts'
+
+/** Plugin name registered with the Loader. */
+export const name = 'tui-loop'
+/** Host services this plugin consumes; Schedule is resolved when present. */
+export const inject = ['tools']
+
+const DESCRIPTION = [
+  'Book the next run of a /loop that has no fixed interval, or end that loop.',
+  'Call it only while running a prompt that says it runs in a /loop, once at the end of each run.',
+  `The next run delivers the same prompt to this session after delay_seconds, clamped to ${String(MIN_WAKEUP_SECONDS)}-${String(MAX_WAKEUP_SECONDS)}.`,
+  'Pick the delay from what you are waiting for: a short one while something changes quickly, a long one while nothing is expected soon.',
+  'Booking replaces any run already booked; stop: true cancels it and ends the loop.',
+].join(' ')
+
+/** Model-visible result of one call. */
+type WakeupResult =
+  | { readonly scheduled: true; readonly delaySeconds: number; readonly runAt: string }
+  | { readonly stopped: true }
+  | { readonly code: 'subagent_session' | 'invalid_prompt' | 'internal_error'; readonly message: string }
+
+/**
+ * Register the tool while the Host Schedule service is available.
+ * @param ctx - Host root context with the tool registry.
+ */
+export function apply(ctx: Context): void {
+  ctx.inject(['schedule'], registerWakeup)
+}
+
+function registerWakeup(ctx: Context): void {
+  ctx.tools.register(defineTool({
+    name: LOOP_WAKEUP_TOOL,
+    environment: 'independent',
+    description: DESCRIPTION,
+    parameters: {
+      prompt: { type: 'string', required: true, description: 'The loop prompt, exactly as this run received it, without the /loop note.' },
+      delay_seconds: { type: 'integer', description: `Seconds until the next run, ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)}. Required unless stop is true.` },
+      reason: { type: 'string', required: true, description: 'One short sentence on why this delay, or why the loop ends.' },
+      stop: { type: 'boolean', description: 'true ends the loop: nothing more is booked.' },
+    },
+    output: { schema: { type: 'json' }, render: renderValue },
+    async execute(args, exec): Promise<WakeupResult> {
+      const agent = exec.agent
+      if (agent === undefined) return internalError()
+      if (delegationDepthOf(agent) > 0) {
+        return { code: 'subagent_session', message: 'A delegated subagent cannot book loop runs.' }
+      }
+      const prompt = args.prompt.trim()
+      if (args.stop !== true && prompt === '') {
+        return { code: 'invalid_prompt', message: 'prompt must repeat the loop prompt.' }
+      }
+      try {
+        await cancelPending(ctx, agent, exec.signal)
+        if (args.stop === true) return { stopped: true }
+        const delaySeconds = clampDelay(args.delay_seconds)
+        const task = await ctx.schedule.create({
+          title: loopTitle('self-paced', prompt),
+          prompt: selfPacedRunText(prompt),
+          timing: { kind: 'after', after_seconds: delaySeconds },
+          target: { kind: 'session', sessionId: agent.session.id },
+        }, agent.session.id, exec.signal)
+        return { scheduled: true, delaySeconds, runAt: task.scheduledAt }
+      } catch (error: unknown) {
+        if (error instanceof ScheduleInputError) return { code: 'internal_error', message: error.message }
+        return internalError()
+      }
+    },
+    presentCall: args => ({
+      card: 'generic',
+      title: args.stop === true ? 'End loop' : 'Book next loop run',
+      kind: 'other',
+      rawInput: args,
+    }),
+  }))
+}
+
+/**
+ * The delay a call books: the requested one within the allowed range, the shortest when absent.
+ * @param requested - `delay_seconds` as the model passed it.
+ * @returns whole seconds.
+ */
+export function clampDelay(requested: number | undefined): number {
+  if (requested === undefined) return MIN_WAKEUP_SECONDS
+  return Math.min(MAX_WAKEUP_SECONDS, Math.max(MIN_WAKEUP_SECONDS, Math.round(requested)))
+}
+
+async function cancelPending(ctx: Context, agent: Agent, signal: AbortSignal | undefined): Promise<void> {
+  const pending = sessionLoops(await ctx.schedule.catalog(), agent.session.id)
+    .filter(entry => entry.title.startsWith(SELF_PACED_TITLE_PREFIX))
+  for (const entry of pending) {
+    await ctx.schedule.edit({ id: entry.id, action: 'delete' }, agent.session.id, signal)
+  }
+}
+
+function renderValue(_args: unknown, value: unknown): ContentBlock[] {
+  return [{ type: 'text', text: JSON.stringify(value) }]
+}
+
+function internalError(): WakeupResult {
+  return { code: 'internal_error', message: 'The loop run could not be booked.' }
+}
