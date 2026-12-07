@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { defaultEffortIndex, modelChoices, resolveLaunchModel } from '../src/ui.ts'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 
 const catalog = {
   default: { provider: 'deepseek', model: 'deepseek-v4' },
