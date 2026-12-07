@@ -134,7 +134,8 @@ const SLASH_MENU_INDENT = '  '
 /** Cells between the command column and its description. */
 const SLASH_MENU_COLUMN_GAP = 4
 /** The highlighted slash suggestion's color: a soft blue, as Claude Code marks its choice. */
-const SLASH_MENU_ACCENT = `${ESC}38;5;111m`
+/** Accent for the highlighted row of a menu or prompt, as Claude Code's soft blue. */
+const ACCENT = `${ESC}38;5;111m`
 
 /**
  * Tallest the bottom pane may grow: two thirds of the conversation area, but never under eight
@@ -409,14 +410,20 @@ export class TerminalRenderer {
       }
     }
     const status = statusLine(options.state, width, options.notice, options.quota ?? [], options.now ?? Date.now())
+    const paneTop = headerHeight + conversation.length
+    // An open view (status, a question, ...) is selectable with the transcript above it: the
+    // region runs on through the gap rows to the view's last row, so one drag can span both.
+    const view = options.overlay === undefined ? [] : flexible.map(line => fitAnsi(line, width))
+    const selectedView = highlightSelection(view, paneTop + 1, options.selection, width)
     const lines = [
       fitAnsi(header, width),
       ...Array.from({ length: headerHeight - 1 }, () => ''),
       ...conversation,
-      ...pane.map(line => fitAnsi(line, width)),
+      ...selectedView,
+      ...pane.slice(view.length).map(line => fitAnsi(line, width)),
       fitAnsi(status, width),
     ]
-    const paneTop = headerHeight + conversation.length
+    const selectable = [...shown, ...Array.from({ length: gapRows }, () => ''), ...view.map(stripAnsi)]
     return {
       lines,
       cursorRow: paneTop + cursor.line + 1,
@@ -433,7 +440,7 @@ export class TerminalRenderer {
         status: STATUS_ROWS,
         total: lines.length,
       },
-      selectionRegion: { top: headerHeight + 1, rows: shown },
+      selectionRegion: { top: headerHeight + 1, rows: selectable },
       followControl,
     }
   }
@@ -580,9 +587,9 @@ function slashMenuLines(
     const padding = ' '.repeat(Math.max(0, nameWidth - displayWidth(name)) + SLASH_MENU_COLUMN_GAP)
     const detail = `${suggestion.description}${suggestion.source === 'skill' ? ' [skill]' : ''}`.trim()
     const description = detail === '' || descriptionWidth < 8 ? '' : fit(detail, descriptionWidth)
-    const marker = active ? `${SLASH_MENU_ACCENT}${BOLD}❯${RESET} ` : '  '
+    const marker = active ? `${ACCENT}${BOLD}❯${RESET} ` : '  '
     const row = active
-      ? `${SLASH_MENU_ACCENT}${BOLD}${name}${RESET}${padding}${SLASH_MENU_ACCENT}${description}${RESET}`
+      ? `${ACCENT}${BOLD}${name}${RESET}${padding}${ACCENT}${description}${RESET}`
       : `${name}${padding}${DIM}${description}${RESET}`
     return `${SLASH_MENU_INDENT}${marker}${row}`
   })
@@ -1958,31 +1965,51 @@ function pickerWindow(length: number, selected: number, height: number): { start
   return { start, end: Math.min(length, start + height) }
 }
 
+/**
+ * A structured question laid out as Claude Code's: a chip per question of the batch, the
+ * question, numbered options with their descriptions dimmed beneath, a closing free-text row,
+ * and the key hint. The highlighted row carries the accent `❯`.
+ */
 function questionLines(prompt: QuestionPrompt, width: number): string[] {
   const progress = prompt.progress[prompt.questionIndex]
   if (progress === undefined) return [messages.noMatches]
   const question = progress.question
+  const textWidth = Math.max(8, width - 2)
+  const chips = prompt.progress.map((item, index) => {
+    const name = item.question.header ?? `${messages.question} ${String(index + 1)}`
+    if (index === prompt.questionIndex) return `${ACCENT}${REVERSE} ${question.multiSelect === true ? '☐' : '◉'} ${name} ${RESET}`
+    return index < prompt.questionIndex ? `${GREEN}✔${RESET} ${DIM}${name}${RESET}` : `${DIM}☐ ${name}${RESET}`
+  })
   const lines = [
-    `${BOLD}${messages.question} ${String(prompt.questionIndex + 1)}/${String(prompt.progress.length)}${RESET}`,
+    fit(chips.join('  '), width),
     '',
-    ...(question.header === undefined ? [] : [`${DIM}${question.header}${RESET}`]),
-    ...wrapText(question.question, Math.max(8, width - 2)),
-    ...(question.detail === undefined ? [] : wrapText(question.detail, Math.max(8, width - 2)).map(line => `${DIM}${line}${RESET}`)),
+    ...wrapText(question.question, textWidth).map(line => `${BOLD}${line}${RESET}`),
+    ...(question.detail === undefined ? [] : wrapText(question.detail, textWidth).map(line => `${DIM}${line}${RESET}`)),
     '',
   ]
   const options = question.options ?? []
-  if (progress.mode === 'custom') {
-    lines.push(`${CYAN}>${RESET} ${progress.custom}`)
-    lines.push('', `${DIM}${messages.questionCustom}${RESET}`)
-    return lines
-  }
+  const number = (index: number): string => `${String(index + 1)}.`
   for (const [index, option] of options.entries()) {
-    const marker = index === progress.index ? `${CYAN}>${RESET}` : ' '
-    const checked = progress.selected.has(option.label) ? '[x]' : '[ ]'
-    const selected = question.multiSelect === true ? `${checked} ` : ''
-    lines.push(`${marker} ${fit(`${selected}${option.label}${option.description === undefined ? '' : ` ${DIM}${option.description}${RESET}`}`, width - 2)}`)
+    const active = progress.mode === 'options' && index === progress.index
+    const check = question.multiSelect === true ? `${progress.selected.has(option.label) ? '[✔]' : '[ ]'} ` : ''
+    const label = fit(`${number(index)} ${check}${option.label}`, width - 4)
+    lines.push(active ? `${ACCENT}${BOLD}❯ ${label}${RESET}` : `  ${label}`)
+    if (option.description !== undefined && option.description.trim() !== '') {
+      const indent = ' '.repeat(displayWidth(number(index)) + 3 + displayWidth(check))
+      for (const line of wrapText(option.description, Math.max(8, width - indent.length))) {
+        lines.push(`${indent}${active ? ACCENT : DIM}${line}${RESET}`)
+      }
+    }
   }
-  lines.push('', `${DIM}${messages.questionOptions}${RESET}`)
+  const typing = progress.mode === 'custom'
+  const typed = typing ? `${progress.custom}${REVERSE} ${RESET}` : `${DIM}${progress.custom === '' ? messages.questionTypeSomething : progress.custom}${RESET}`
+  const onCustom = typing || progress.index === options.length
+  const customRow = `${number(options.length)} ${typed}`
+  lines.push(onCustom ? `${ACCENT}${BOLD}❯${RESET} ${ACCENT}${customRow}${RESET}` : `  ${customRow}`)
+  const hint = typing
+    ? options.length === 0 ? messages.questionCustomOnly : messages.questionCustom
+    : question.multiSelect === true ? messages.questionMultiOptions : messages.questionOptions
+  lines.push('', `${DIM}${hint}${RESET}`)
   return lines
 }
 

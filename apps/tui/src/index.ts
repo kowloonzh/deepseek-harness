@@ -79,6 +79,7 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
       question: request => app === undefined
         ? Promise.reject(new Error('TUI is still starting'))
         : interactionHandlers(app).question(request),
+      answers: sessionId => app?.showsSession(sessionId) === true,
       sessionStatus: (sessionId, running) => { app?.setRunning(sessionId, running) },
       sessionError: (sessionId, message) => { app?.remoteError(sessionId, message) },
     }

@@ -247,7 +247,7 @@ The first version implements:
 - `/status` as a tabbed panel (←/→ or Tab switch, Esc closes): Status for the Session's identity and settings, Stats for whole-Session conversation figures, and Context for the context-window breakdown, which `/context` opens directly;
 - `/export` to save the Session as Markdown under `$DSH_HOME/exports/` and print the file path (`/export zip` for the raw log ZIP with subagents and attachments, `/export <path>` to choose the file);
 - command and `@path` completion;
-- tool approvals and `ask_user_question`;
+- tool approvals and `ask_user_question` for the Session on screen; a prompt raised by another Session goes on to the Host's next answerer. A question is laid out as in Claude Code: a chip per question, numbered options with their descriptions beneath, and a closing `Type something.` row. Enter picks the highlighted row, `1`-`9` pick a row directly, Space toggles a multi-select option, and Esc while typing goes back to the options;
 - grouped tool runs showing counts, names, and running/failed status, with each tool's arguments and output under Ctrl+O;
 - a compact status line with model, reasoning effort, cwd, context, cache share, whole-Session turns and steps, subscription allowance, and run state; token totals and the permission mode are in `/status`.
 
@@ -266,7 +266,7 @@ Invoke a user-invocable skill with `/<skill-name> [arguments]`. Unmatched slash 
 
 Typing `/` opens completion for local TUI commands, Host commands, and user-invocable skills. Use Up/Down to choose, Tab to complete, or Enter to run the selected item.
 
-The mouse wheel scrolls the conversation transcript. While reading back, a `↓ Back to bottom · esc` control sits centred above the composer, as in codex: click it, or press Esc or Ctrl+End, to return to the latest rows. Up/Down remain prompt history and multiline navigation. Drag-select transcript text with the left mouse button, then press `Ctrl+C` to copy the selection.
+The mouse wheel scrolls the conversation transcript. While reading back, a `↓ Back to bottom · esc` control sits centred above the composer, as in codex: click it, or press Esc or Ctrl+End, to return to the latest rows. Up/Down remain prompt history and multiline navigation. Drag-select transcript text, or the rows of an open panel such as `/status`, with the left mouse button, then press `Ctrl+C` to copy the selection.
 
 User messages render as a full-width shaded block while assistant text stays on the normal background. No visible role markers are added, so terminal-native selection copies only the message text.
 
@@ -282,6 +282,7 @@ Checked items are done on this branch; unchecked ones are known follow-ups.
 - [x] Queue dock and `/queue`; messages the Host queues itself, such as a finished background job, show as `notice:` instead of a steer.
 - [x] `!` lines run as one-shot shell commands.
 - [x] Slash completion for local commands, Host commands, and skills, plus `@path` completion; the menu aligns names and descriptions in two columns and draws the highlighted row bold in an accent color, as Claude Code does.
+- [x] Approvals and `ask_user_question` answered from the TUI, with a Claude Code-style question prompt.
 - [x] `/model` chooses the model together with its reasoning effort.
 - [x] Status row with model, cwd, context, cache share, whole-Session turns and steps, and the magpie subscription allowance.
 - [x] `/status` as tabs (Status, Stats, Context); Stats carries model and tool time, average first-token latency, output speed, and token buckets.

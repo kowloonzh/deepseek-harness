@@ -53,6 +53,12 @@ declare module '@deepseek-ai/cordis' {
 export interface RemoteInteractionHandlers {
   readonly approval: (request: ApprovalUiRequest) => Promise<ApprovalOutcome>
   readonly question: (request: QuestionUiRequest) => Promise<AskUserQuestionAnswer>
+  /**
+   * Whether this terminal answers approvals and questions raised by a Session's Agent. A
+   * Session it declines falls through to the Host's next answerer instead of opening a prompt
+   * over an unrelated transcript.
+   */
+  readonly answers: (sessionId: SessionId) => boolean
   readonly sessionStatus?: (sessionId: SessionId, running: boolean) => void
   readonly sessionError?: (sessionId: SessionId, message: string) => void
 }
@@ -118,6 +124,14 @@ export class TuiRemoteClient {
   }
 
   private registerInteractions(handlers: RemoteInteractionHandlers): void {
+    // The Gateway runs a forwarded approval or question only on the Client Context its `agent`
+    // adapter resolves; without one, every request replies `next` and the Host reports that no
+    // answerer accepted it. Listeners below live on the root Context, so that is the target.
+    const root = this.context
+    this.context.effect(() => root.typert.contexts.registerClient('agent', {
+      identity: () => undefined,
+      resolve: sessionId => handlers.answers(sessionId) ? root : undefined,
+    }), 'tui: agent Context for forwarded interactions')
     this.context.remote.$on('approval/request', async function (request, _next) {
       return handlers.approval({
         toolName: request.toolName,
