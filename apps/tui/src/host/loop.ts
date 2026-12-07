@@ -31,7 +31,8 @@ export const inject = ['tools']
 
 const DESCRIPTION = [
   'Book the next run of a /loop that has no fixed interval, or end that loop.',
-  'Call it only while running a prompt that says it runs in a /loop, once at the end of each run.',
+  'Call it only while running a prompt that ends with the note that it runs in a /loop with no fixed interval, once at the end of each run.',
+  'Never call it for a scheduled task or a /loop with a fixed interval: those repeat by themselves.',
   `The next run delivers the same prompt to this session after delay_seconds, clamped to ${String(MIN_WAKEUP_SECONDS)}-${String(MAX_WAKEUP_SECONDS)}.`,
   'Pick the delay from what you are waiting for: a short one while something changes quickly, a long one while nothing is expected soon.',
   'Booking replaces any run already booked; stop: true cancels it and ends the loop.',
@@ -41,7 +42,7 @@ const DESCRIPTION = [
 type WakeupResult =
   | { readonly scheduled: true; readonly delaySeconds: number; readonly runAt: string }
   | { readonly stopped: true }
-  | { readonly code: 'subagent_session' | 'invalid_prompt' | 'internal_error'; readonly message: string }
+  | { readonly code: 'subagent_session' | 'invalid_prompt' | 'fixed_loop' | 'internal_error'; readonly message: string }
 
 /**
  * Register the tool while the Host Schedule service is available.
@@ -74,6 +75,9 @@ function registerWakeup(ctx: Context): void {
         return { code: 'invalid_prompt', message: 'prompt must repeat the loop prompt.' }
       }
       try {
+        if (args.stop !== true && await hasFixedLoop(ctx, agent, prompt)) {
+          return { code: 'fixed_loop', message: 'This prompt already repeats on a fixed interval; nothing needs booking.' }
+        }
         await cancelPending(ctx, agent, exec.signal)
         if (args.stop === true) return { stopped: true }
         const delaySeconds = clampDelay(args.delay_seconds)
@@ -106,6 +110,11 @@ function registerWakeup(ctx: Context): void {
 export function clampDelay(requested: number | undefined): number {
   if (requested === undefined) return MIN_WAKEUP_SECONDS
   return Math.min(MAX_WAKEUP_SECONDS, Math.max(MIN_WAKEUP_SECONDS, Math.round(requested)))
+}
+
+async function hasFixedLoop(ctx: Context, agent: Agent, prompt: string): Promise<boolean> {
+  return sessionLoops(await ctx.schedule.catalog(), agent.session.id)
+    .some(entry => !entry.title.startsWith(SELF_PACED_TITLE_PREFIX) && entry.prompt.trim() === prompt)
 }
 
 async function cancelPending(ctx: Context, agent: Agent, signal: AbortSignal | undefined): Promise<void> {
