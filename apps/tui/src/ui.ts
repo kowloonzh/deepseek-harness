@@ -1,9 +1,9 @@
 /** Shared terminal interaction models. */
 
 import type {
-  ModelCatalog,
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type {
   AskUserQuestionAnswer,
   AskUserQuestionAnswerItem,
