@@ -16,6 +16,7 @@ import {
   type TranscriptPosition,
   wrapText,
 } from '../src/render.ts'
+import { commitQuestionAnswer, createQuestionPrompt } from '../src/app.ts'
 import { guessLanguage } from '../src/highlight.ts'
 import { EmulatedTerminal } from './terminal.ts'
 import { initialTranscript } from '../src/transcript.ts'
@@ -510,6 +511,55 @@ describe('terminal rendering', () => {
       anchor: { column: 1, row },
       head: { column: 40, row },
     })).not.toContain('›')
+  })
+
+  it('lets a drag select and copy the rows of an open /status panel', () => {
+    const view = {
+      rows: 30, columns: 80, state: initialTranscript(), input: '', cursor: 0,
+      overlay: { kind: 'status' as const, tab: 'status' as const },
+      expandedTools: false, scroll: LATEST, notice: undefined,
+    }
+    const plain = renderView(view)
+    const region = plain.selectionRegion
+    const index = region?.rows.findIndex(row => row.includes('Status')) ?? -1
+    expect(index).toBeGreaterThanOrEqual(0)
+    const row = (region?.top ?? 1) + index
+    const selection = { anchor: { column: 1, row }, head: { column: 80, row } }
+    const selected = renderView({ ...view, selection })
+    expect(selectedText(selected.selectionRegion, selection)).toContain('Status')
+    expect(selected.text).toContain('\u001b[7m')
+  })
+
+  it('lays a question out as Claude Code does: chips, numbered options, and a free-text row', () => {
+    const prompt = createQuestionPrompt({
+      questions: [
+        { id: 'color', header: 'Color', question: 'Which color?', options: [
+          { label: 'Red', description: 'warm' },
+          { label: 'Blue', description: 'cool' },
+        ] },
+        { id: 'size', header: 'Size', question: 'Which size?', multiSelect: true, options: [{ label: 'S' }, { label: 'M' }] },
+      ],
+    }, () => {}, () => {})
+    const view = {
+      rows: 30, columns: 80, state: initialTranscript(), input: '', cursor: 0, overlay: prompt,
+      expandedTools: false, scroll: LATEST, notice: undefined,
+    }
+    const screen = renderView(view).text.replaceAll(/\u001b\[[0-9;]*m/gu, '')
+    expect(screen).toContain('◉ Color')
+    expect(screen).toContain('☐ Size')
+    expect(screen).toMatch(/❯ 1\. Red\s*\n\s+warm/u)
+    expect(screen).toMatch(/^ {2}2\. Blue\s*\n\s+cool/mu)
+    expect(screen).toContain('3. Type something.')
+    expect(screen).toContain('Enter to select · ↑/↓ to navigate')
+    // Only the highlighted row wears the accent.
+    expect(renderView(view).text).toMatch(/\u001b\[38;5;111m\u001b\[1m❯ 1\. Red/u)
+
+    prompt.progress[0]?.selected.add('Blue')
+    commitQuestionAnswer(prompt)
+    const second = renderView(view).text.replaceAll(/\u001b\[[0-9;]*m/gu, '')
+    expect(second).toContain('✔ Color')
+    expect(second).toContain('❯ 1. [ ] S')
+    expect(second).toContain('Space to toggle · Enter to submit')
   })
 
   it('renders assistant Markdown without source syntax markers', () => {
