@@ -321,16 +321,16 @@ describe('terminal prompt lifecycle', () => {
     try {
       await expect.poll(() => text).toContain('deepseek-v4-flash')
       input.write('/new')
-      await expect.poll(frame).toContain('❯ /new Create a new session')
+      await expect.poll(frame).toMatch(/❯ \/new +Create a new session/u)
       input.write('\u0015')
       input.write('/resume')
-      await expect.poll(frame).toContain('❯ /resume Choose a recent session')
+      await expect.poll(frame).toMatch(/❯ \/resume +Choose a recent session/u)
       input.write('\u0015')
       input.write('/')
-      await expect.poll(frame).toContain('/help Show commands')
+      await expect.poll(frame).toMatch(/\/help +Show commands/u)
       input.write('\u0015')
       input.write('/ic')
-      await expect.poll(frame).toContain('❯ /icai Research workflow [skill]')
+      await expect.poll(frame).toMatch(/❯ \/icai +Research workflow \[skill\]/u)
       input.write('\t')
       // Assert the composer row itself: the suggestion list also contains "/icai",
       // so a whole-frame containment check passes even when Tab completes nothing.
@@ -384,10 +384,10 @@ describe('terminal prompt lifecycle', () => {
     try {
       await expect.poll(() => text).toContain('deepseek-v4-flash')
       input.write('/')
-      await expect.poll(frame).toContain('/help Show commands')
+      await expect.poll(frame).toMatch(/\/help +Show commands/u)
       input.write('\u0015')
       input.write('/go')
-      await expect.poll(frame).toContain('/goal Set the session goal')
+      await expect.poll(frame).toMatch(/\/goal +Set the session goal/u)
       input.write('\u0015')
       input.write('/tui')
       await expect.poll(() => draftText(app)).toBe('/tui')
