@@ -140,7 +140,5 @@
   disabled: true
 - id: workspace-files
   disabled: true
-- id: settings-controller
-  disabled: true
 - id: workspace-controller
   disabled: true
