@@ -5,10 +5,10 @@ import { appendFileSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type {
-  ModelCatalog,
   SessionId,
   SessionSummary,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {
   AskUserQuestionAnswerItem,
