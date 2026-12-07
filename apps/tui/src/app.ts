@@ -14,6 +14,7 @@ import type {
   AskUserQuestionAnswerItem,
 } from '@deepseek-ai/dsh-user-questions/types'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
 import { readClipboard, writeClipboardText, type ClipboardImage } from './clipboard.ts'
 import { TuiRemoteClient } from './remote.ts'
 import { localized, messages } from './locale.ts'
@@ -34,6 +35,15 @@ import {
 import { magpieProvider, readMagpieQuota, type QuotaWindow } from './quota.ts'
 import { NEXT_PROMPT_COMMAND, SUGGEST_ENV } from './suggest.ts'
 import { exportTarget } from './export.ts'
+import {
+  describeLoops,
+  fixedLoopRequest,
+  intervalLabel,
+  loopIntervalMinutes,
+  parseLoopCommand,
+  selfPacedRunText,
+  sessionLoops,
+} from './loop.ts'
 import { TuiError } from './error.ts'
 import {
   selectedText,
@@ -78,7 +88,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'model', 'compact', 'status', 'context', 'queue', 'retry', 'export', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'model', 'compact', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -96,6 +106,7 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   status: 'Show session status',
   context: 'Show context and token usage',
   queue: 'Manage pending messages',
+  loop: 'Repeat a prompt on an interval or at the model\'s pace; /loop lists, /loop stop ends',
   retry: 'Continue the latest failed turn',
   export: 'Save this session as Markdown (or `zip` for the raw log) and show where',
   exit: 'Interrupt the running turn and exit the TUI',
@@ -109,6 +120,8 @@ const DEFAULT_IMAGE_LIMITS = {
 } as const
 /** Inbox target for a submission that starts its own turn, used where no turn can be running. */
 const QUEUE_MODE = 'queue' as const
+/** How long leaving waits for this terminal's loops to be deleted before closing the connection. */
+const LOOP_RELEASE_WAIT_MS = 2_000
 /** Grace after `stop` for `dispose` to finish before the process exits anyway. */
 const FINAL_EXIT_GRACE_MS = 3_000
 /**
@@ -243,6 +256,12 @@ export class TuiApp {
   private command = 'dsh tui'
   private overlay: Overlay | undefined
   private readonly queuedInteractions: Array<ApprovalPrompt | QuestionPrompt> = []
+  /** Sessions this terminal started a `/loop` in; their loops are deleted when it exits. */
+  private readonly loopSessions = new Set<SessionId>()
+  /** Sessions this terminal started a self-paced `/loop` in. */
+  private readonly selfPacedSessions = new Set<SessionId>()
+  /** Deletion of this terminal's loops, started when it stops; settles within {@link LOOP_RELEASE_WAIT_MS}. */
+  private loopRelease: Promise<void> = Promise.resolve()
   /** Where the transcript view sits; a reading position stays on its content as rows arrive. */
   private position: TranscriptPosition = LATEST
   /** The position a mouse press left, restored when the press turns out to be a plain click. */
@@ -1542,7 +1561,122 @@ export class TuiApp {
       await this.retryTurn()
       return
     }
+    if (name === 'loop') {
+      await this.runLoop(line.slice(1 + 'loop'.length), this.state.sessionId)
+      return
+    }
     if (name === 'export') await this.exportSession(line.slice(1 + 'export'.length).trim())
+  }
+
+  /**
+   * Run one `/loop` line: list, stop, or start a loop in the current Session.
+   * @param args - text after `/loop`.
+   * @param sessionId - the current Session.
+   */
+  private async runLoop(args: string, sessionId: SessionId): Promise<void> {
+    const command = parseLoopCommand(args)
+    try {
+      switch (command.kind) {
+        case 'invalid':
+          this.setNotice(command.message)
+          return
+        case 'list':
+          this.addSystem(describeLoops(await this.sessionLoops(sessionId), Date.now()))
+          return
+        case 'stop':
+          await this.stopLoops(sessionId, command.which)
+          return
+        case 'start':
+          await this.startLoop(sessionId, command.prompt, command.intervalSeconds)
+          return
+        default: {
+          const unreachable: never = command
+          throw new Error(`unknown loop command ${JSON.stringify(unreachable)}`)
+        }
+      }
+    } catch (error) {
+      this.addError(error)
+    }
+  }
+
+  private async sessionLoops(sessionId: SessionId): Promise<ScheduleCatalogEntry[]> {
+    return sessionLoops(await this.remote.scheduleCatalog(), sessionId)
+  }
+
+  /**
+   * Start a loop and send its first run now. A fixed loop is one recurring Host task; a
+   * self-paced loop's later runs are booked by the model through `loop_wakeup`.
+   */
+  private async startLoop(sessionId: SessionId, prompt: string, intervalSeconds: number | undefined): Promise<void> {
+    this.loopSessions.add(sessionId)
+    if (intervalSeconds === undefined) {
+      this.selfPacedSessions.add(sessionId)
+      await this.remote.prompt(sessionId, buildPromptContent(selfPacedRunText(prompt), []), QUEUE_MODE)
+      this.addSystem(localized.selfPacedLoopStarted)
+      return
+    }
+    const task = await this.remote.createSchedule(fixedLoopRequest(prompt, intervalSeconds, sessionId, Date.now()))
+    const minutes = loopIntervalMinutes(intervalSeconds)
+    this.addSystem(localized.fixedLoopStarted(intervalLabel(minutes), minutes * 60 !== intervalSeconds, task.scheduledAt))
+    await this.remote.prompt(sessionId, buildPromptContent(prompt, []), QUEUE_MODE)
+  }
+
+  /**
+   * Stop one listed loop or every loop of the Session. Stopping every loop while a turn runs
+   * also tells that turn not to book another self-paced run, since a running self-paced run has
+   * no pending task yet and would otherwise start the loop again.
+   */
+  private async stopLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
+    const loops = await this.sessionLoops(sessionId)
+    const chosen = which === 'all' ? loops : loops.slice(which - 1, which)
+    if (which !== 'all' && chosen.length === 0) {
+      this.setNotice(localized.noSuchLoop(which, loops.length))
+      return
+    }
+    for (const entry of chosen) await this.remote.deleteSchedule(entry.id)
+    if (which === 'all' && this.state.running && (chosen.length > 0 || this.selfPacedSessions.has(sessionId))) {
+      await this.remote.prompt(sessionId, buildPromptContent(messages.loopStoppedSteer, []), 'steer')
+    }
+    if (which === 'all') this.selfPacedSessions.delete(sessionId)
+    this.addSystem(localized.loopsStopped(chosen.length))
+  }
+
+  /**
+   * Delete the loops of every Session this terminal started one in, as Claude Code ends a
+   * session's loops with the session. Bounded so a stalled Host cannot hold the exit.
+   */
+  private async releaseLoops(): Promise<void> {
+    if (this.loopSessions.size === 0 || this.connection === undefined) return
+    const remote = this.connection
+    const sessions = [...this.loopSessions]
+    const release = (async () => {
+      const catalog = await remote.scheduleCatalog()
+      for (const sessionId of sessions) {
+        for (const entry of sessionLoops(catalog, sessionId)) await remote.deleteSchedule(entry.id)
+      }
+    })()
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, LOOP_RELEASE_WAIT_MS) })
+    try {
+      await Promise.race([release, timeout])
+    } catch (error) {
+      // Leaving goes on; the next TUI on this Session reports the loops that are left.
+      void error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Tell the operator about loops an earlier terminal left running in this Session. */
+  private async reportLeftoverLoops(sessionId: SessionId): Promise<void> {
+    if (this.loopSessions.has(sessionId)) return
+    try {
+      const loops = await this.sessionLoops(sessionId)
+      if (loops.length > 0 && this.state.sessionId === sessionId) this.addSystem(localized.leftoverLoops(loops.length))
+    } catch (error) {
+      // The notice is advisory; a Host without Schedule simply has no loops to report.
+      void error
+    }
   }
 
   /**
@@ -1787,6 +1921,7 @@ export class TuiApp {
       void task.finally(() => { this.subscriptions.delete(task) })
     }
     void this.refreshSlashCatalog(sessionId)
+    void this.reportLeftoverLoops(sessionId)
     // The transcript is a different one, so nothing on screen is reusable.
     this.requestRender(false)
   }
@@ -2501,7 +2636,9 @@ export class TuiApp {
     process.off('SIGINT', this.onSignal)
     // Tell the host this frontend is gone instead of leaving the disconnect
     // event as the only signal; the host decides whether the Session survives.
-    void this.connection?.close().catch(() => {})
+    // This terminal's loops end with it, so they are deleted first.
+    this.loopRelease = this.releaseLoops()
+    void this.loopRelease.finally(() => { void this.connection?.close().catch(() => {}) })
     // A stalled host close must not hold the terminal in raw mode forever. The
     // timer stays unref'd so it never keeps a finished process alive on its own.
     this.exitTimer ??= setTimeout(() => {
@@ -2521,6 +2658,7 @@ export class TuiApp {
     this.slashCatalogAbort?.abort()
     await Promise.all(this.subscriptions)
     await this.herdr.close()
+    await this.loopRelease
     await this.connection?.close().catch(() => {})
     await this.hostClose().catch(() => {})
   }

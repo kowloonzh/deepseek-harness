@@ -16,6 +16,8 @@ export const messages = {
     '/compact          compact the current session',
     '/context          show context usage (the Context tab of /status)',
     '/queue            manage pending messages',
+    '/loop [interval] <prompt>  repeat a prompt every interval (5m, 2h, ... or "every 10 minutes"),',
+    '                  or at the model\'s own pace without one; /loop lists, /loop stop [n] ends',
     '/retry            continue the latest failed turn',
     '/export [zip|path] save this session as Markdown (zip: raw log) and print the file',
     '/status           show session status, conversation stats, and context in tabs',
@@ -90,6 +92,7 @@ export const messages = {
   statsEmpty: 'No steps yet',
   exporting: 'Exporting the session...',
   exportNoSession: 'No session is open to export',
+  loopStoppedSteer: 'The user stopped /loop. Do not call loop_wakeup again; finish this run without booking another.',
   reconnecting: 'Host connection lost; reconnecting (a restarted host is picked up from its new URL)...',
   reconnectingSameUrl: 'Host connection lost; reconnecting...',
   reconnected: 'Reconnected to the host',
@@ -129,6 +132,15 @@ export const messages = {
 
 export const localized = {
   opened: (sessionId: string): string => `Opened ${sessionId}`,
+  selfPacedLoopStarted: 'Loop started with no fixed interval: after each run the model books the next one (loop_wakeup) or ends the loop.\n/loop lists loops; /loop stop ends them. Loops end when this terminal exits.',
+  fixedLoopStarted: (interval: string, rounded: boolean, nextRun: string): string =>
+    `Loop started: every ${interval}${rounded ? ' (rounded up to whole minutes)' : ''}, running now and next at ${new Date(nextRun).toLocaleTimeString()}; it ends after 7 days.\n/loop lists loops; /loop stop ends them. Loops end when this terminal exits.`,
+  noSuchLoop: (index: number, count: number): string => count === 0
+    ? 'No loops to stop in this session'
+    : `No loop ${String(index)}: this session has ${String(count)} (see /loop)`,
+  loopsStopped: (count: number): string => count === 1 ? 'Stopped 1 loop' : `Stopped ${String(count)} loops`,
+  leftoverLoops: (count: number): string =>
+    `${count === 1 ? '1 loop' : `${String(count)} loops`} from an earlier terminal still run in this session. /loop lists them; /loop stop ends them.`,
   selectedModel: (provider: string, model: string, effort?: string): string =>
     `Model: ${provider}/${model}${effort === undefined ? '' : ` (reasoning: ${effort})`}`,
   imageAdded: (index: number, name: string): string => `Image #${String(index)} added: ${name}`,

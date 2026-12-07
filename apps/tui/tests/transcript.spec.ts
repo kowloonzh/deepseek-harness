@@ -15,8 +15,10 @@ import {
   applySessionState,
   applySummary,
   initialTranscript,
+  SCHEDULED_MARK,
   steerResend,
 } from '../src/transcript.ts'
+import { selfPacedRunText } from '../src/loop.ts'
 
 const sessionId = brandString<SessionId>('session-test')
 
@@ -370,6 +372,21 @@ describe('terminal transcript projection', () => {
     expect(steerResend([prompt('q', 'queued', 'later'), first])).toEqual({ kind: 'behind-queue' })
     // Only the text of a pending message is known, so an attachment would be dropped.
     expect(steerResend([first, prompt('i', 'steering', 'shot', false)])).toEqual({ kind: 'attachments' })
+  })
+
+  it('shows loop runs as their prompt, marking the scheduled ones, which are not fork points', () => {
+    const scheduled = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch the deploy'))}`
+    const events: Array<{ type: string; seq: number; data: unknown }> = [
+      { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: selfPacedRunText('watch the deploy') }] } },
+      { type: 'user/message', seq: 2, data: { source: { kind: 'schedule' }, content: [{ type: 'text', text: scheduled }] } },
+      { type: 'user/message', seq: 3, data: { source: { kind: 'schedule' }, content: [{ type: 'text', text: 'unframed' }] } },
+    ]
+    let state = initialTranscript()
+    for (const event of events) state = applyFollowFrame(state, { type: 'event', event: { ...event, time: event.seq } } as never)
+    expect(state.items.map(item => [item.kind, item.text, item.forkSeq])).toEqual([
+      ['user', 'watch the deploy', 0],
+      ['user', `${SCHEDULED_MARK} watch the deploy`, undefined],
+    ])
   })
 
   it('leaves the TUI\'s own suggestion command out of the transcript', () => {
