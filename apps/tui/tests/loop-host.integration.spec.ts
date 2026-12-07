@@ -9,7 +9,7 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import { describe, expect, it } from 'vitest'
 import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
-import { selfPacedRunText } from '../src/loop.ts'
+import { fixedLoopRequest, selfPacedRunText } from '../src/loop.ts'
 
 describe('loop_wakeup Host plugin', () => {
   it('replaces the pending run of the calling Session and cancels it on stop', async () => {
@@ -53,6 +53,12 @@ describe('loop_wakeup Host plugin', () => {
 
       expect((await call({ prompt: '', stop: true, reason: 'deploy finished' })).value).toEqual({ stopped: true })
       expect(await pending()).toEqual([])
+
+      // A run of a fixed loop cannot book self-paced runs beside it.
+      await ctx.schedule.create(fixedLoopRequest('check the build', 300, sessionId, Date.now()), sessionId)
+      expect((await call({ prompt: 'check the build', delay_seconds: 300, reason: 'next scan' })).value)
+        .toMatchObject({ code: 'fixed_loop' })
+      expect((await pending()).map(entry => entry.title)).toEqual(['/loop · every 5m · check the build'])
     } finally {
       await host.close()
       await rm(directory, { recursive: true, force: true })
