@@ -18,6 +18,7 @@ describe('terminal queue integration', () => {
     }, {
       approval: async () => 'rejected',
       question: async () => ({ answers: [] }),
+      answers: () => true,
     })
     const sessionId = await remote.createSession(host.workspaceCwd)
     const abort = new AbortController()
