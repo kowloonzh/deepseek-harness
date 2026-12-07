@@ -113,7 +113,7 @@ pnpm run build:artifacts    # the integration tests run against built lib/ and d
 # 2. Rebase the TUI branch onto it.
 git checkout feat/dsh-tui-profile
 git rebase master
-# 让 TUI 包版本跟上发版版本；不一致时测试会失败。
+# Keep the TUI package at the release version; a test fails until it matches.
 (cd apps/tui && npm pkg set version="$(jq -r .version ../../package.json)")
 git commit -m "chore(tui): follow the upstream release version" apps/tui/package.json   # only when it changed
 
@@ -167,7 +167,7 @@ upstream 包（例如 `@deepseek-ai/dsh-typert-registry`）可以这样使用。
 通过 npm Trusted Publishing 在 GitHub Actions 中发布，不需要 npm 登录、2FA 确认或 token：
 
 ```sh
-# 测试通过后：提高 apps/tui/standalone/package.json 中的 `release`，提交并推送
+# after the suite passes: bump `release` in apps/tui/standalone/package.json, commit, push
 pnpm --filter @deepseek-ai/dsh-tui-app run pack:standalone
 v=$(jq -r .version dist/standalone/package/package.json)
 git tag "dsh-tui-v$v" && git push origin "dsh-tui-v$v"
@@ -214,6 +214,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - `/help`、`/new`、`/resume`、`/model`、`/compact`、`/status` 和 `/exit`（别名 `/quit`）；
 - queue/steer 投递、待处理消息管理和 Alt+Up 召回；
 - `/queue`、`/retry` 和 `/context`，分别管理待处理输入、继续失败轮次和查看上下文明细；
+- `/loop [间隔] <提示词>` 在当前会话中重复执行提示词：给出间隔（`5m`、`2h`，或句尾的 `every 10 minutes`）时，它是一个按整分钟向上取整的周期性 Host Schedule 任务，立即运行一次并在 7 天后结束；不给间隔时，由模型通过 `loop_wakeup` 工具在 1 分钟到 1 小时后预约下一次运行，或结束循环。`/loop` 列出会话中的循环，`/loop stop [n]` 停止其中一个或全部。TUI 退出时删除它启动的循环；打开仍有循环的会话时，TUI 会给出提示。循环只重复提示词，不重复斜杠命令；
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
 - 命令和 `@path` 补全；
@@ -260,8 +261,10 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 可以通过 `DSH_URL` 复用常驻 Host；Host 重启后，TUI 通过 `DSH_URL_FILE` 重新登录并重新打开会话，草稿保留。
 - [x] 下一条输入建议：空输入框中灰显模型的猜测，按右箭头或 Tab 填入；TUI 每次启动时幂等地在 Web profile patch 中维护其 Host 插件条目，`DSH_TUI_SUGGEST=off` 可关闭。
 - [x] 标题和对话之间留一个空行。
+- [x] 基于 Host Schedule 的 `/loop`：固定间隔对应一个周期性任务，自定节奏通过 `loop_wakeup` Host 插件实现，TUI 像维护建议插件那样维护它的 Web profile 条目。
 - [ ] Web 前端仍会显示 TUI 已隐藏的 `tui-next-prompt` 命令记录（不在 `apps/tui` 范围内）。
 - [ ] 把建议插件移到 bundle 中的独立包，改用 Remote 服务或 projection 而不是 Host 命令。
+- [ ] `loop_wakeup` 注册在 Host 根上，同一 Host 上的 Web 会话也能看到它；自定节奏的循环没有 7 天上限；Host 通过远程 `DSH_URL` 提供时不会写入插件条目，只能使用固定间隔的循环。
 
 ## Herdr
 

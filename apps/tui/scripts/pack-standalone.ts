@@ -30,7 +30,7 @@ const ROOT = resolve(import.meta.dirname, '../../..')
 const TUI = join(ROOT, 'apps/tui')
 const HOST_PACKAGE = '@deepseek-ai/dsh'
 /** The built files that run; the bin script imports the bundle. */
-const BUNDLES = ['lib/index.js', 'lib/host/next-prompt.js']
+const BUNDLES = ['lib/index.js', 'lib/host/next-prompt.js', 'lib/host/loop.js']
 
 interface WorkspacePackage {
   readonly name: string
