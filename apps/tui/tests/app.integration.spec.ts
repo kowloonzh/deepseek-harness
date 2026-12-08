@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { TuiApp } from '../src/app.ts'
 import { normalizeEntryUrl } from '../src/host.ts'
+import { loopTitle, selfPacedRunText } from '../src/loop.ts'
 import { TuiRemoteClient } from '../src/remote.ts'
 import { EmulatedTerminal } from './terminal.ts'
 
@@ -417,7 +418,7 @@ describe('terminal prompt lifecycle', () => {
     }
   }, 30_000)
 
-  it('starts, lists, and stops loops through the Host schedule, and deletes them on exit', async () => {
+  it('starts, lists, and stops loops through the Host schedule, pauses them on exit, and resumes them on reopen', async () => {
     const host = await launchWebScaffold({ compareReplaySession: false })
     const input = new PassThrough()
     const output = new PassThrough()
@@ -445,9 +446,12 @@ describe('terminal prompt lifecycle', () => {
       prompts.push(content.filter(part => part.type === 'text').map(part => part.text).join(''))
     }
     const sessionId = await remote.createSession(host.workspaceCwd)
-    const loopTitles = async (): Promise<string[]> => (await observer.scheduleCatalog())
-      .filter(entry => entry.status === 'active' && entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+    const sessionTasks = async () => (await observer.scheduleCatalog())
+      .filter(entry => entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+    const loopTitles = async (): Promise<string[]> => (await sessionTasks())
+      .filter(entry => entry.status === 'active')
       .map(entry => entry.title)
+    const statuses = async (): Promise<string[]> => (await sessionTasks()).map(entry => `${entry.title}: ${entry.status}`).sort()
     const running = TuiApp.run({
       remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
       onApp: (value) => { app = value },
@@ -505,8 +509,43 @@ describe('terminal prompt lifecycle', () => {
       await running
     }
     try {
-      // Exit releases the loop this terminal started, retitled or not, and leaves the model's task.
-      await expect.poll(loopTitles).toEqual(['Scan mentions'])
+      // Exit pauses the loop this terminal started, retitled or not, and leaves the model's task running.
+      await expect.poll(statuses).toEqual(['CI watch: paused', 'Scan mentions: active'])
+
+      // Reopening the Session resumes it; a loop past its 7-day end is deleted instead.
+      const [paused] = (await sessionTasks()).filter(entry => entry.title === 'CI watch')
+      if (paused === undefined) throw new Error('paused loop missing')
+      await observer['context'].remote.schedule.edit({ id: paused.id, action: 'update', patch: { title: '/loop · every 2h · check CI' } })
+      const expired = await observer.createSchedule({
+        title: loopTitle('self-paced', 'old watch'),
+        prompt: selfPacedRunText('old watch', Date.now() - 1000),
+        timing: { kind: 'after', after_seconds: 600 },
+        target: { kind: 'session', sessionId },
+      })
+      await observer.setScheduleActive(expired.id, false)
+      const reopenInput = new PassThrough()
+      const reopenOutput = new PassThrough()
+      const reopenStdin = reopenInput as NodeJS.ReadStream
+      const reopenStdout = reopenOutput as NodeJS.WriteStream
+      reopenStdin.setRawMode = () => reopenStdin
+      reopenStdout.rows = 30
+      reopenStdout.columns = 140
+      let reopened: TuiApp | undefined
+      const again = await connect()
+      const rerun = TuiApp.run({
+        remote: again, hostClose: async () => {}, resume: sessionId, stdin: reopenStdin, stdout: reopenStdout, env: {},
+        onApp: (value) => { reopened = value },
+      })
+      try {
+        await expect.poll(() => (reopened?.screenLines() ?? []).join('\n')).toContain('1 loop runs in this session again')
+        await expect.poll(statuses).toEqual(['/loop · every 2h · check CI: active', 'Scan mentions: active'])
+      } finally {
+        reopenInput.write('\u0003/quit\r')
+        await rerun
+        reopenInput.destroy()
+        reopenOutput.destroy()
+        await again.close()
+      }
     } finally {
       await observer.close()
       input.destroy()
