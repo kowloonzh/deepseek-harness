@@ -6,13 +6,16 @@ import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
 import { describe, expect, it } from 'vitest'
 import {
   describeLoops,
+  isLoopTask,
   fixedLoopRequest,
   loopTitle,
   parseLoopCommand,
   promptOfRunText,
   scheduledPrompts,
   selfPacedRunText,
+  schedulePace,
   sessionLoops,
+  sessionSchedules,
 } from '../src/loop.ts'
 import { clampDelay } from '../src/host/loop.ts'
 
@@ -99,7 +102,7 @@ describe('self-paced runs', () => {
 })
 
 describe('session loops', () => {
-  it('keeps active loop tasks of the Session, soonest first', () => {
+  it('lists every active task of the Session, soonest first, and marks the loop-titled ones', () => {
     const catalog = [
       entry('/loop · every 5m · b', '2026-12-07T04:00:00Z'),
       entry('/loop · self-paced · a', '2026-12-07T03:10:00Z'),
@@ -107,18 +110,36 @@ describe('session loops', () => {
       entry('/loop · every 5m · done', '2026-12-07T03:00:00Z', { status: 'ended' }),
       entry('/loop · every 5m · other', '2026-12-07T03:00:00Z', { target: { kind: 'session', sessionId: OTHER } }),
     ]
+    expect(sessionSchedules(catalog, SESSION).map(item => item.title)).toEqual(['reminder', '/loop · self-paced · a', '/loop · every 5m · b'])
     expect(sessionLoops(catalog, SESSION).map(item => item.title)).toEqual(['/loop · self-paced · a', '/loop · every 5m · b'])
+    expect(isLoopTask({ title: 'reminder' })).toBe(false)
+  })
+
+  it('reads the pace from the timing, not the title', () => {
+    const rrule = (rule: string) => entry('t', '2026-12-07T03:00:00Z', { kind: 'rrule', rrule: `DTSTART:20261207T030000Z\nRRULE:${rule}` })
+    expect(schedulePace(rrule('FREQ=MINUTELY;INTERVAL=15;UNTIL=20261214T030000Z'))).toBe('every 15m')
+    expect(schedulePace(rrule('FREQ=HOURLY;INTERVAL=2'))).toBe('every 2h')
+    expect(schedulePace(rrule('FREQ=MINUTELY'))).toBe('every 1m')
+    expect(schedulePace(rrule('FREQ=WEEKLY;BYDAY=MO'))).toBe('rrule')
+    expect(schedulePace(entry('/loop · self-paced · a', '2026-12-07T03:00:00Z', { kind: 'after' }))).toBe('self-paced')
+    expect(schedulePace(entry('t', '2026-12-07T03:00:00Z', { kind: 'at' }))).toBe('once')
+    expect(schedulePace(entry('t', '2026-12-07T03:00:00Z', { kind: 'every', everySeconds: 90 }))).toBe('every 90s')
+    expect(schedulePace(entry('t', '2026-12-07T03:00:00Z', { kind: 'daily', time: '09:00' }))).toBe('daily 09:00')
+    expect(schedulePace(entry('t', '2026-12-07T03:00:00Z', { kind: 'weekly', time: '09:00' }))).toBe('weekly 09:00')
+    expect(schedulePace(entry('t', '2026-12-07T03:00:00Z', { kind: 'cron', expression: '0 9 * * *' }))).toBe('cron 0 9 * * *')
   })
 
   it('numbers the listing for /loop stop', () => {
     const now = Date.parse('2026-12-07T03:00:00Z')
     expect(describeLoops([], now)).toContain('No loops')
     const text = describeLoops([
-      entry('/loop · self-paced · a', '2026-12-07T03:10:00Z'),
-      entry('/loop · every 2h · b', '2026-12-07T05:30:00Z'),
+      entry('/loop · self-paced · a', '2026-12-07T03:10:00Z', { kind: 'after' }),
+      entry('/loop · every 30m · b', '2026-12-07T05:30:00Z', { kind: 'rrule', rrule: 'DTSTART:20261207T030000Z\nRRULE:FREQ=MINUTELY;INTERVAL=15' }),
+      entry('Scan mentions', '2026-12-07T03:01:00Z', { kind: 'rrule', rrule: 'DTSTART:20261207T030000Z\nRRULE:FREQ=MINUTELY;INTERVAL=5' }),
     ], now)
-    expect(text).toContain('1. self-paced · a  (next run in 10m)')
-    expect(text).toContain('2. every 2h · b  (next run in 2h30m)')
+    expect(text).toContain('1. [loop] self-paced · a  (next run in 10m)')
+    expect(text).toContain('2. [loop] every 15m · b  (next run in 2h30m)')
+    expect(text).toContain('3. [schedule] every 5m · Scan mentions  (next run in 1m)')
     expect(text).toContain('/loop stop <n>')
   })
 })
