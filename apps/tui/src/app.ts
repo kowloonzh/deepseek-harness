@@ -88,7 +88,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'model', 'compact', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'compact', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -101,6 +101,7 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   help: 'Show commands',
   new: 'Create a new session',
   resume: 'Choose a recent session',
+  rename: 'Name the current session: /rename <name>',
   model: 'Choose a model',
   compact: 'Compact the current session',
   status: 'Show session status',
@@ -1586,7 +1587,35 @@ export class TuiApp {
       await this.runLoop(line.slice(1 + 'loop'.length), this.state.sessionId)
       return
     }
+    if (name === 'rename') {
+      await this.renameSession(line.slice(1 + 'rename'.length).trim())
+      return
+    }
     if (name === 'export') await this.exportSession(line.slice(1 + 'export'.length).trim())
+  }
+
+  /**
+   * Give the current Session a user-owned title through the Host, which stops it from being
+   * retitled automatically, and show the title the Host accepted.
+   * @param title - the text after `/rename`; blank shows the usage and the current title.
+   */
+  private async renameSession(title: string): Promise<void> {
+    const sessionId = this.state.sessionId
+    if (sessionId === undefined) {
+      this.setNotice(messages.renameNoSession)
+      return
+    }
+    if (title === '') {
+      this.addSystem(localized.renameUsage(this.state.title))
+      return
+    }
+    try {
+      const accepted = await this.remote.renameSession(sessionId, title)
+      if (this.state.sessionId === sessionId) this.state = { ...this.state, title: accepted }
+      this.setNotice(localized.renamed(accepted))
+    } catch (error) {
+      this.addError(error)
+    }
   }
 
   /**

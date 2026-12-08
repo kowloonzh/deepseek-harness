@@ -241,6 +241,7 @@ The first version implements:
 - text and PNG/JPEG/WebP/GIF image capture from the system clipboard;
 - a growing composer with plain borders and the status line underneath;
 - `/help`, `/new`, `/resume`, `/model`, `/compact`, `/status`, and `/exit` (alias `/quit`);
+- `/rename <name>` to give the current Session a user-owned title, which the Host keeps instead of generating one; it shows in the header and in `/resume`;
 - queue/steer delivery, pending-message management, and Alt+Up recall;
 - `/queue`, `/retry`, and `/context` for pending input, failed-turn continuation, and context details;
 - `/loop [interval] <prompt>` repeats a prompt in the current Session: with an interval (`5m`, `2h`, or a trailing `every 10 minutes`) it is a recurring Host Schedule task rounded up to whole minutes that runs at once and ends after 7 days; without one the model books each next run between 1 minute and 1 hour away through the `loop_wakeup` tool, or ends the loop. `/loop` lists the Session's loops and `/loop stop [n]` stops one or all. Loops a TUI started are deleted when it exits, and a TUI opening a Session that still has loops says so. Loops repeat prompts, not slash commands;
@@ -282,6 +283,7 @@ Checked items are done on this branch; unchecked ones are known follow-ups.
 - [x] Queue dock and `/queue`; messages the Host queues itself, such as a finished background job, show as `notice:` instead of a steer.
 - [x] `!` lines run as one-shot shell commands.
 - [x] Slash completion for local commands, Host commands, and skills, plus `@path` completion; the menu aligns names and descriptions in two columns and draws the highlighted row bold in an accent color, as Claude Code does.
+- [x] `/rename` for user-owned Session titles.
 - [x] Approvals and `ask_user_question` answered from the TUI, with a Claude Code-style question prompt.
 - [x] `/model` chooses the model together with its reasoning effort.
 - [x] Status row with model, cwd, context, cache share, whole-Session turns and steps, and the magpie subscription allowance.
