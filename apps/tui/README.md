@@ -235,7 +235,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 The first version implements:
 
 - streaming assistant text and compact tool cards;
-- assistant Markdown rendered as terminal headings, emphasis, lists, code blocks, and tables;
+- assistant Markdown rendered as terminal headings, emphasis, lists, code blocks, and tables; tables follow codex's layout, with bold headers over a heavy rule, a light rule between rows, no vertical bars, and cells that wrap in their column, and a table too cramped to read becomes one `header  value` record per row;
 - multiline input with readline-style kill/yank editing, history, cancellation,
   and transcript scrolling;
 - text and PNG/JPEG/WebP/GIF image capture from the system clipboard;
