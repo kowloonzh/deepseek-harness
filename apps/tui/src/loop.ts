@@ -215,7 +215,9 @@ export function promptOfRunText(text: string): string {
 }
 
 /**
- * Every active or paused task that delivers to one Session, soonest run first: what `/loop` lists and stops.
+ * Every active or paused task that delivers to one Session, oldest first: what `/loop` lists and
+ * stops. The order stays the same as tasks run, so a `/loop stop <n>` number keeps naming the
+ * same task; a new task is listed last.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @returns its tasks, loops and others alike.
@@ -225,11 +227,21 @@ export function sessionSchedules(catalog: readonly ScheduleCatalogEntry[], sessi
     .filter(entry => entry.status !== 'ended'
       && entry.target.kind === 'session'
       && entry.target.sessionId === sessionId)
-    .sort((left, right) => Date.parse(left.scheduledAt) - Date.parse(right.scheduledAt))
+    .sort((left, right) => startedAt(left) - startedAt(right) || left.id.localeCompare(right.id))
 }
 
 /**
- * The active or paused tasks of one Session that still carry the `/loop` title prefix, soonest run first.
+ * When a task's loop or schedule started. A self-paced loop books a new task for every run, so its
+ * start is read from the end time its runs carry forward; any other task started when it was created.
+ */
+function startedAt(entry: ScheduleCatalogEntry): number {
+  const endsAt = isSelfPacedTask(entry) ? loopEndsAt(entry) : undefined
+  if (endsAt !== undefined) return endsAt - LOOP_LIFETIME_MS
+  return Date.parse(entry.createdAt ?? entry.scheduledAt)
+}
+
+/**
+ * The active or paused tasks of one Session that still carry the `/loop` title prefix, oldest first.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @returns its loop-titled tasks.
