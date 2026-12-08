@@ -1872,7 +1872,7 @@ export class TuiApp {
         return
       }
       if (imageCount > 0) this.draftImages = []
-      if (result.result.text !== undefined) this.addSystem(result.result.text)
+      // The result needs no row here: the Host logs it as `command/done`, which the transcript shows.
     } catch (error) {
       this.addError(error)
     } finally {
