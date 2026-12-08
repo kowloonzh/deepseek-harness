@@ -5,6 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
 import { describe, expect, it } from 'vitest'
 import {
+  LOOP_LIFETIME_MS,
   describeLoops,
   loopEndsAt,
   loopTasks,
@@ -129,11 +130,14 @@ describe('self-paced runs', () => {
 })
 
 describe('session loops', () => {
-  it('lists every active task of the Session, soonest first, and marks the loop-titled ones', () => {
+  it('lists every active or paused task of the Session in start order, which running does not change', () => {
+    const endsAt = Date.parse('2026-12-07T03:05:00Z') + LOOP_LIFETIME_MS
     const catalog = [
-      entry('/loop · every 5m · b', '2026-12-07T04:00:00Z'),
-      entry('/loop · self-paced · a', '2026-12-07T03:10:00Z'),
-      entry('reminder', '2026-12-07T03:00:00Z'),
+      // Created last but next to run: still listed last.
+      entry('/loop · every 5m · b', '2026-12-07T03:01:00Z', { createdAt: '2026-12-07T03:20:00Z' }),
+      // A self-paced link booked just now for a loop started at 03:05.
+      entry('/loop · self-paced · a', '2026-12-07T04:00:00Z', { createdAt: '2026-12-07T03:50:00Z', prompt: selfPacedRunText('a', endsAt) }),
+      entry('reminder', '2026-12-07T05:00:00Z', { createdAt: '2026-12-07T03:00:00Z', status: 'paused' }),
       entry('/loop · every 5m · done', '2026-12-07T03:00:00Z', { status: 'ended' }),
       entry('/loop · every 5m · other', '2026-12-07T03:00:00Z', { target: { kind: 'session', sessionId: OTHER } }),
     ]
