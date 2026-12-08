@@ -346,6 +346,9 @@ describe('terminal prompt lifecycle', () => {
       // compaction, which reports on a Session with nothing to compact yet.
       input.write('/compact\r')
       await expect.poll(frame).toContain('No compactable history yet.')
+      // Shown once, from the Host's command/done log event.
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(frame().split('No compactable history yet.').length - 1).toBe(1)
       input.write('\u0003')
     } finally {
       input.write('\u0003/quit\r')
