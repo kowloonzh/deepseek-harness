@@ -14,22 +14,32 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { ScheduleInputError } from '@deepseek-ai/dsh-schedule'
 import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule'
+import type { ScheduleId } from '@deepseek-ai/dsh-schedule/client'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { CommandResult } from '@deepseek-ai/dsh-commands'
+import type { CommandDefinitionId } from '@deepseek-ai/dsh-commands/types'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import {
+  LOOP_COMMAND,
   LOOP_LIFETIME_MS,
   LOOP_WAKEUP_TOOL,
   MAX_WAKEUP_SECONDS,
   MIN_WAKEUP_SECONDS,
   SELF_PACED_TITLE_PREFIX,
+  clearSelfPacedLinks,
   loopEndsAt,
   loopTasks,
+  parseLoopCommandRequest,
+  pauseSessionLoops,
+  resumeSessionLoops,
   loopTitle,
   promptOfRunText,
   selfPacedRunText,
   sessionSchedules,
 } from '../loop.ts'
+import type { LoopCommandRequest, LoopScheduleApi } from '../loop.ts'
 
 /** Plugin name registered with the Loader. */
 export const name = 'tui-loop'
@@ -58,6 +68,65 @@ type WakeupResult =
  */
 export function apply(ctx: Context): void {
   ctx.inject(['schedule'], registerWakeup)
+  ctx.inject(['schedule', 'commands'], registerLoopCommand)
+}
+
+/**
+ * Register {@link LOOP_COMMAND}: the TUI's loop task writes, made as the receiving Session so
+ * Schedule sends that Session no change notice for them. Each request touches only tasks that
+ * deliver to that Session; the result text is JSON.
+ */
+function registerLoopCommand(ctx: Context): void {
+  ctx.effect(() => ctx.commands.register({
+    definitionId: brandString<CommandDefinitionId>('@deepseek-ai/dsh-tui-loop'),
+    name: LOOP_COMMAND,
+    description: 'Pause, resume, create, and delete /loop tasks of this session (used by dsh tui)',
+    recordInput: false,
+    handler: async (invocation): Promise<CommandResult> => {
+      const request = parseLoopCommandRequest(invocation.rawInput.trim())
+      if (request === undefined) return { kind: 'error', text: 'invalid tui-loop request' }
+      const sessionId = invocation.agent.session.id
+      const signal = invocation.signal
+      const api: LoopScheduleApi = {
+        catalog: () => ctx.schedule.catalog(),
+        create: request => ctx.schedule.create(request, sessionId, signal),
+        setActive: async (id, active) => { await ctx.schedule.edit({ id, action: 'update', patch: { active } }, sessionId, signal) },
+        remove: async (id) => { await ctx.schedule.edit({ id, action: 'delete' }, sessionId, signal) },
+      }
+      try {
+        return { kind: 'success', text: JSON.stringify(await runLoopRequest(api, sessionId, request)) }
+      } catch (error: unknown) {
+        return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }), `${LOOP_COMMAND} command`)
+}
+
+async function runLoopRequest(api: LoopScheduleApi, sessionId: SessionId, request: LoopCommandRequest): Promise<unknown> {
+  switch (request.op) {
+    case 'create': {
+      const target = request.request.target
+      if (target?.kind !== 'session' || target.sessionId !== sessionId) throw new Error('a loop task must deliver to this session')
+      return await api.create(request.request)
+    }
+    case 'delete': {
+      const own = new Set(sessionSchedules(await api.catalog(), sessionId).map(entry => entry.id))
+      for (const id of request.ids) if (own.has(brandString<ScheduleId>(id))) await api.remove(brandString<ScheduleId>(id))
+      return null
+    }
+    case 'clear-self-paced':
+      await clearSelfPacedLinks(api, sessionId)
+      return null
+    case 'pause':
+      await pauseSessionLoops(api, sessionId, { owned: new Set(request.owned), running: request.running, started: request.started })
+      return null
+    case 'resume':
+      return await resumeSessionLoops(api, sessionId, new Set(request.owned))
+    default: {
+      const unreachable: never = request
+      throw new Error(`unknown tui-loop request ${JSON.stringify(unreachable)}`)
+    }
+  }
 }
 
 function registerWakeup(ctx: Context): void {
