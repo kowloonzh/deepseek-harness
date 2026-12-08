@@ -14,7 +14,7 @@ export const messages = {
     '/resume           choose a recent session',
     '/rename <name>    name the current session',
     '/model            choose a model',
-    '/compact          compact the current session',
+    '/compact          compact older history on the Host (while the agent is idle)',
     '/context          show context usage (the Context tab of /status)',
     '/queue            manage pending messages',
     '/loop [interval] <prompt>  repeat a prompt every interval (5m, 2h, ... or "every 10 minutes"),',
@@ -159,6 +159,7 @@ export const localized = {
   renameUsage: (current: string): string => `Usage: /rename <name>\nCurrent name: ${current}`,
   resumeSession: (sessionId: string, command = 'dsh tui'): string => `\nResume this session with:\n${command} --resume ${sessionId}\n`,
   shellRunning: (command: string): string => `running !${command}`,
+  commandRunning: (name: string): string => `running /${name}…`,
   steersSent: (count: number): string => count === 1
     ? 'Turn interrupted · sent the steer message as a new turn'
     : `Turn interrupted · sent ${String(count)} steer messages as one new turn`,
