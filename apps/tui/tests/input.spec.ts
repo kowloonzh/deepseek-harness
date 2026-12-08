@@ -134,7 +134,8 @@ describe('slash line routing with staged images', () => {
     expect(terminalCommandName('/quit')).toBe('exit')
     expect(terminalCommandName('/q')).toBe('exit')
     expect(terminalCommandName('/exit')).toBe('exit')
-    expect(terminalCommandName('/compact')).toBe('compact')
+    // /compact is the Host's command; the terminal has no handler for it.
+    expect(terminalCommandName('/compact')).toBeUndefined()
     expect(terminalCommandName('/icai analyze this')).toBeUndefined()
   })
 
