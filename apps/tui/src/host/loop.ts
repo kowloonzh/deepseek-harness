@@ -22,6 +22,7 @@ import {
   loopTitle,
   selfPacedRunText,
   sessionLoops,
+  sessionSchedules,
 } from '../loop.ts'
 
 /** Plugin name registered with the Loader. */
@@ -113,7 +114,8 @@ export function clampDelay(requested: number | undefined): number {
 }
 
 async function hasFixedLoop(ctx: Context, agent: Agent, prompt: string): Promise<boolean> {
-  return sessionLoops(await ctx.schedule.catalog(), agent.session.id)
+  // Any task of the Session repeating this prompt counts, including a fixed loop the model retitled.
+  return sessionSchedules(await ctx.schedule.catalog(), agent.session.id)
     .some(entry => !entry.title.startsWith(SELF_PACED_TITLE_PREFIX) && entry.prompt.trim() === prompt)
 }
 

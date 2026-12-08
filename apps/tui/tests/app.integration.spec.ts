@@ -462,7 +462,7 @@ describe('terminal prompt lifecycle', () => {
       expect(await loopTitles()).toEqual(['/loop · every 5m · check the build'])
 
       input.write('/loop\r')
-      await expect.poll(frame).toContain('1. every 5m · check the build  (next run in 5m)')
+      await expect.poll(frame).toContain('1. [loop] every 5m · check the build  (next run in 5m)')
 
       input.write('/loop stop 2\r')
       await expect.poll(frame).toContain('No loop 2: this session has 1')
@@ -477,6 +477,21 @@ describe('terminal prompt lifecycle', () => {
       input.write('/loop check CI every 2 hours\r')
       await expect.poll(loopTitles).toEqual(['/loop · every 2h · check CI'])
 
+      // A task the model created and a loop it retitled are both listed with the pace their timing has.
+      const [fixed] = (await observer.scheduleCatalog()).filter(entry => entry.title === '/loop · every 2h · check CI')
+      if (fixed === undefined) throw new Error('fixed loop task missing')
+      await observer['context'].remote.schedule.edit({ id: fixed.id, action: 'update', patch: { title: 'CI watch' } })
+      const now = Date.now()
+      await observer.createSchedule({
+        title: 'Scan mentions',
+        prompt: 'scan',
+        timing: { kind: 'rrule', rrule: `DTSTART:${new Date(now + 60_000).toISOString().replaceAll(/[-:]|\.\d+/gu, '')}\nRRULE:FREQ=MINUTELY;INTERVAL=5` },
+        target: { kind: 'session', sessionId },
+      })
+      input.write('/loop\r')
+      await expect.poll(frame).toContain('[schedule] every 5m · Scan mentions')
+      expect(frame()).toContain('[schedule] every 2h · CI watch')
+
       // /rename stores a user-owned title on the Host and shows it in the header at once.
       input.write('/rename\r')
       await expect.poll(frame).toContain('Usage: /rename <name>')
@@ -490,7 +505,8 @@ describe('terminal prompt lifecycle', () => {
       await running
     }
     try {
-      await expect.poll(loopTitles).toEqual([])
+      // Exit releases the loop this terminal started, retitled or not, and leaves the model's task.
+      await expect.poll(loopTitles).toEqual(['Scan mentions'])
     } finally {
       await observer.close()
       input.destroy()

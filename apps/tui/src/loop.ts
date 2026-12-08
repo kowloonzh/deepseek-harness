@@ -4,8 +4,12 @@
  *
  * A fixed loop is one recurring Host task that ends 7 days after it starts. A self-paced loop
  * is a chain of one-shot Host tasks: each run ends with the model calling `loop_wakeup`, which
- * books the next run. Both deliver to the Session that started them and are recognized by the
- * title prefix {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share.
+ * books the next run. Both deliver to the Session that started them and carry the title prefix
+ * {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share.
+ *
+ * The `/loop` listing is wider than that prefix: it shows every active task delivering to the
+ * Session, since the model can retitle a loop with `schedule_edit` or start its own recurring
+ * task with `schedule_create`. Each row's pace is read from the task's timing, not its title.
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -166,32 +170,92 @@ export function promptOfRunText(text: string): string {
 }
 
 /**
- * The active loops of one Session, soonest run first.
+ * Every active task that delivers to one Session, soonest run first: what `/loop` lists and stops.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
- * @returns its loop tasks.
+ * @returns its tasks, loops and others alike.
  */
-export function sessionLoops(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
+export function sessionSchedules(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
   return catalog
     .filter(entry => entry.status === 'active'
       && entry.target.kind === 'session'
-      && entry.target.sessionId === sessionId
-      && entry.title.startsWith(LOOP_TITLE_PREFIX))
+      && entry.target.sessionId === sessionId)
     .sort((left, right) => Date.parse(left.scheduledAt) - Date.parse(right.scheduledAt))
 }
 
 /**
- * One line per loop for `/loop`, numbered for `/loop stop <n>`.
- * @param loops - the Session's loops, in list order.
+ * The active tasks of one Session that still carry the `/loop` title prefix, soonest run first.
+ * @param catalog - every Host task.
+ * @param sessionId - the Session.
+ * @returns its loop-titled tasks.
+ */
+export function sessionLoops(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
+  return sessionSchedules(catalog, sessionId).filter(isLoopTask)
+}
+
+/**
+ * Whether a task carries the `/loop` title prefix.
+ * @param entry - a Host task.
+ * @returns true for a task a `/loop` created and nothing has retitled.
+ */
+export function isLoopTask(entry: { readonly title: string }): boolean {
+  return entry.title.startsWith(LOOP_TITLE_PREFIX)
+}
+
+/**
+ * How often a task runs, read from its timing: `self-paced`, `once`, `every 15m`, `daily 09:00`,
+ * and so on. An rrule other than a plain secondly to daily interval reads as `rrule`.
+ * @param entry - a Host task.
+ * @returns the pace label.
+ */
+export function schedulePace(entry: ScheduleCatalogEntry): string {
+  if (entry.title.startsWith(SELF_PACED_TITLE_PREFIX)) return 'self-paced'
+  switch (entry.kind) {
+    case 'after':
+    case 'at':
+      return 'once'
+    case 'every':
+      return `every ${durationLabel(entry.everySeconds)}`
+    case 'daily':
+      return `daily ${entry.time}`
+    case 'weekly':
+      return `weekly ${entry.time}`
+    case 'cron':
+      return `cron ${entry.expression}`
+    case 'rrule': {
+      const rule = /(?:^|\n)RRULE:(.*)$/mu.exec(entry.rrule)?.[1] ?? ''
+      const frequency = /(?:^|;)FREQ=([A-Z]+)/u.exec(rule)?.[1]
+      const interval = Number(/(?:^|;)INTERVAL=(\d+)/u.exec(rule)?.[1] ?? '1')
+      const unit = frequency === undefined ? undefined : RRULE_UNIT_SECONDS[frequency]
+      return unit === undefined ? 'rrule' : `every ${durationLabel(unit * interval)}`
+    }
+  }
+}
+
+const RRULE_UNIT_SECONDS: Readonly<Record<string, number>> = { SECONDLY: 1, MINUTELY: 60, HOURLY: 3600, DAILY: 86_400 }
+
+function durationLabel(seconds: number): string {
+  if (seconds % 86_400 === 0) return `${String(seconds / 86_400)}d`
+  if (seconds % 3600 === 0) return `${String(seconds / 3600)}h`
+  if (seconds % 60 === 0) return `${String(seconds / 60)}m`
+  return `${String(seconds)}s`
+}
+
+/**
+ * One line per task for `/loop`, numbered for `/loop stop <n>`. A `/loop` task shows `loop` and
+ * its prompt summary; any other task shows `schedule` and its own title.
+ * @param entries - the Session's tasks, in list order.
  * @param now - the current time in epoch milliseconds.
  * @returns the listing.
  */
-export function describeLoops(loops: readonly ScheduleCatalogEntry[], now: number): string {
-  if (loops.length === 0) return 'No loops in this session. Start one with /loop [interval] <prompt>'
+export function describeLoops(entries: readonly ScheduleCatalogEntry[], now: number): string {
+  if (entries.length === 0) return 'No loops or scheduled tasks in this session. Start a loop with /loop [interval] <prompt>'
   return [
-    ...loops.map((entry, index) => {
-      const label = entry.title.slice(LOOP_TITLE_PREFIX.length)
-      return `${String(index + 1)}. ${label}  (next run ${untilLabel(Date.parse(entry.scheduledAt) - now)})`
+    ...entries.map((entry, index) => {
+      const loop = isLoopTask(entry)
+      // A loop title repeats the pace it started with; the pace shown is read from the timing.
+      const name = loop ? entry.title.replace(/^\/loop · [^·]+ · /u, '') : entry.title
+      return `${String(index + 1)}. [${loop ? 'loop' : 'schedule'}] ${schedulePace(entry)} · ${name}  (next run ${untilLabel(Date.parse(entry.scheduledAt) - now)})`
     }),
     '',
     'Stop one with /loop stop <n>, or all with /loop stop',
