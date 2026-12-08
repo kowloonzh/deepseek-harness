@@ -502,8 +502,9 @@ describe('terminal prompt lifecycle', () => {
         target: { kind: 'session', sessionId },
       })
       input.write('/loop\r')
-      await expect.poll(frame).toContain('[schedule] every 5m · Scan mentions')
-      expect(frame()).toContain('[schedule] every 2h · CI watch')
+      // Listed in creation order: the loop runs later than the new task but keeps number 1.
+      await expect.poll(frame).toContain('2. [schedule] every 5m · Scan mentions')
+      expect(frame()).toContain('1. [schedule] every 2h · CI watch')
 
       // /rename stores a user-owned title on the Host and shows it in the header at once.
       input.write('/rename\r')
