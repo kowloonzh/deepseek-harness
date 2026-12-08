@@ -294,7 +294,7 @@ describe('terminal prompt lifecycle', () => {
     }
   }, 30_000)
 
-  it('completes Host commands and user-invocable skills after slash', async () => {
+  it('completes Host commands and user-invocable skills after slash, and runs /compact on the Host', async () => {
     const host = await launchWebScaffold({ compareReplaySession: false })
     const input = new PassThrough()
     const output = new PassThrough()
@@ -341,6 +341,11 @@ describe('terminal prompt lifecycle', () => {
       // Assert the composer row itself: the suggestion list also contains "/icai",
       // so a whole-frame containment check passes even when Tab completes nothing.
       await expect.poll(() => draftText(app)).toBe('/icai')
+      input.write('\u0015')
+      // /compact is the Host's command, not a terminal builtin: it reaches the Host's
+      // compaction, which reports on a Session with nothing to compact yet.
+      input.write('/compact\r')
+      await expect.poll(frame).toContain('No compactable history yet.')
       input.write('\u0003')
     } finally {
       input.write('\u0003/quit\r')
