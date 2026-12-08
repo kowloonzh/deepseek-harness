@@ -9,10 +9,10 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import { describe, expect, it } from 'vitest'
 import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
-import { fixedLoopRequest, selfPacedRunText } from '../src/loop.ts'
+import { LOOP_LIFETIME_MS, fixedLoopRequest, loopEndsAt, promptOfRunText, selfPacedRunText } from '../src/loop.ts'
 
 describe('loop_wakeup Host plugin', () => {
-  it('replaces the pending run of the calling Session and cancels it on stop', async () => {
+  it('replaces the pending run of the calling Session, keeps its end time and pause, and cancels it on stop', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
     const overlay = join(directory, 'loop.overlay.yml')
     await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
@@ -38,15 +38,36 @@ describe('loop_wakeup Host plugin', () => {
       expect(first.isError).toBe(false)
       expect(first.value).toMatchObject({ scheduled: true, delaySeconds: 60 })
       const booked = await pending()
-      expect(booked.map(entry => [entry.title, entry.prompt])).toEqual([
-        ['/loop · self-paced · watch the deploy', selfPacedRunText('watch the deploy')],
+      expect(booked.map(entry => [entry.title, promptOfRunText(entry.prompt)])).toEqual([
+        ['/loop · self-paced · watch the deploy', 'watch the deploy'],
       ])
+      const endsAt = booked[0] === undefined ? undefined : loopEndsAt(booked[0])
+      expect(endsAt).toBeGreaterThan(Date.now() + LOOP_LIFETIME_MS - 60_000)
 
       const second = await call({ prompt: 'watch the deploy', delay_seconds: 1800, reason: 'nothing soon' })
       expect(second.value).toMatchObject({ scheduled: true, delaySeconds: 1800 })
       const rebooked = await pending()
       expect(rebooked).toHaveLength(1)
       expect(rebooked[0]?.id).not.toBe(booked[0]?.id)
+      expect(rebooked[0]?.prompt).toBe(selfPacedRunText('watch the deploy', endsAt ?? 0))
+
+      // A run booked while the link it replaces is paused (the TUI left the Session) stays paused.
+      if (rebooked[0] === undefined) throw new Error('rebooked link missing')
+      await ctx.schedule.edit({ id: rebooked[0].id, action: 'update', patch: { active: false } }, sessionId)
+      await call({ prompt: 'watch the deploy', delay_seconds: 600, reason: 'still waiting' })
+      const session = async () => (await ctx.schedule.catalog())
+        .filter(entry => entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+      expect((await session()).map(entry => entry.status)).toEqual(['paused'])
+      await ctx.schedule.edit({ id: (await session())[0]?.id ?? rebooked[0].id, action: 'update', patch: { active: true } }, sessionId)
+
+      // Past the loop's end time nothing more is booked.
+      const [link] = await session()
+      if (link === undefined) throw new Error('link missing')
+      await ctx.schedule.edit({ id: link.id, action: 'update', patch: { prompt: selfPacedRunText('watch the deploy', Date.now() - 1000) } }, sessionId)
+      expect((await call({ prompt: 'watch the deploy', delay_seconds: 600, reason: 'still waiting' })).value)
+        .toMatchObject({ code: 'loop_ended' })
+      expect(await session()).toEqual([])
+      await call({ prompt: 'watch the deploy', delay_seconds: 60, reason: 'restart' })
 
       expect((await call({ prompt: '  ', delay_seconds: 60, reason: 'x' })).value).toMatchObject({ code: 'invalid_prompt' })
       expect(await pending()).toHaveLength(1)

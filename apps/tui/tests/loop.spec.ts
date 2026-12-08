@@ -6,6 +6,8 @@ import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
 import { describe, expect, it } from 'vitest'
 import {
   describeLoops,
+  loopEndsAt,
+  loopTasks,
   isLoopTask,
   fixedLoopRequest,
   loopTitle,
@@ -32,6 +34,11 @@ function entry(title: string, scheduledAt: string, overrides: Partial<ScheduleCa
     target: { kind: 'session', sessionId: SESSION },
     ...overrides,
   } as ScheduleCatalogEntry
+}
+
+function fixedLoopRequestTiming(): Partial<ScheduleCatalogEntry> {
+  const request = fixedLoopRequest('p', 300, SESSION, Date.parse('2026-12-07T03:00:00Z'))
+  return request.timing.kind === 'rrule' ? { kind: 'rrule', rrule: request.timing.rrule } : {}
 }
 
 describe('parseLoopCommand', () => {
@@ -86,11 +93,31 @@ describe('fixed loop request', () => {
 
 describe('self-paced runs', () => {
   it('carries the prompt and the loop_wakeup instruction, and strips it for display', () => {
-    const text = selfPacedRunText('watch the deploy')
+    const text = selfPacedRunText('watch the deploy', Date.parse('2026-12-14T03:00:00Z'))
     expect(text.startsWith('watch the deploy\n\n(This prompt runs in a /loop')).toBe(true)
     expect(text).toContain('loop_wakeup')
+    expect(text).toContain('The loop ends at 2026-12-14T03:00:00.000Z.)')
     expect(promptOfRunText(text)).toBe('watch the deploy')
     expect(promptOfRunText('plain')).toBe('plain')
+  })
+
+  it('reads when a loop ends from its rrule or its run text', () => {
+    expect(loopEndsAt(entry('t', '2026-12-07T03:00:00Z', fixedLoopRequestTiming()))).toBe(Date.parse('2026-12-14T03:00:00Z'))
+    expect(loopEndsAt(entry('t', '2026-12-07T03:00:00Z', { kind: 'after', prompt: selfPacedRunText('w', Date.parse('2026-12-14T03:00:00Z')) }))).toBe(Date.parse('2026-12-14T03:00:00Z'))
+    expect(loopEndsAt(entry('t', '2026-12-07T03:00:00Z', { kind: 'after', prompt: 'plain' }))).toBeUndefined()
+    expect(loopEndsAt(entry('t', '2026-12-07T03:00:00Z', { kind: 'rrule', rrule: 'RRULE:FREQ=MINUTELY' }))).toBeUndefined()
+  })
+
+  it('collects the loop tasks of a Session in every status, and tasks this terminal owns', () => {
+    const owned = entry('CI watch', '2026-12-07T03:00:00Z', { id: 'task-owned' } as Partial<ScheduleCatalogEntry>)
+    const catalog = [
+      entry('/loop · every 5m · a', '2026-12-07T03:00:00Z', { status: 'paused' }),
+      entry('/loop · self-paced · b', '2026-12-07T03:00:00Z', { status: 'ended' }),
+      entry('reminder', '2026-12-07T03:00:00Z'),
+      owned,
+    ]
+    expect(loopTasks(catalog, SESSION).map(item => item.title)).toEqual(['/loop · every 5m · a', '/loop · self-paced · b'])
+    expect(loopTasks(catalog, SESSION, new Set([owned.id])).map(item => item.title)).toContain('CI watch')
   })
 
   it('clamps the booked delay to 60-3600 seconds', () => {
@@ -141,12 +168,13 @@ describe('session loops', () => {
     expect(text).toContain('2. [loop] every 15m · b  (next run in 2h30m)')
     expect(text).toContain('3. [schedule] every 5m · Scan mentions  (next run in 1m)')
     expect(text).toContain('/loop stop <n>')
+    expect(describeLoops([entry('/loop · every 5m · c', '2026-12-07T03:05:00Z', { status: 'paused' })], now)).toContain('· c  (paused)')
   })
 })
 
 describe('scheduledPrompts', () => {
   it('reads one reminder and strips the self-paced instruction', () => {
-    const text = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch'))}`
+    const text = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch', Date.parse('2026-12-14T03:00:00Z')))}`
     expect(scheduledPrompts(text)).toEqual(['watch'])
   })
 

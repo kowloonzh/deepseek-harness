@@ -375,9 +375,9 @@ describe('terminal transcript projection', () => {
   })
 
   it('shows loop runs as their prompt, marking the scheduled ones, which are not fork points', () => {
-    const scheduled = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch the deploy'))}`
+    const scheduled = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch the deploy', Date.parse('2026-12-14T03:00:00Z')))}`
     const events: Array<{ type: string; seq: number; data: unknown }> = [
-      { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: selfPacedRunText('watch the deploy') }] } },
+      { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: selfPacedRunText('watch the deploy', Date.parse('2026-12-14T03:00:00Z')) }] } },
       { type: 'user/message', seq: 2, data: { source: { kind: 'schedule' }, content: [{ type: 'text', text: scheduled }] } },
       { type: 'user/message', seq: 3, data: { source: { kind: 'schedule' }, content: [{ type: 'text', text: 'unframed' }] } },
     ]

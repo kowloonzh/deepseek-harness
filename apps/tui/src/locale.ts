@@ -137,15 +137,15 @@ export const messages = {
 
 export const localized = {
   opened: (sessionId: string): string => `Opened ${sessionId}`,
-  selfPacedLoopStarted: 'Loop started with no fixed interval: after each run the model books the next one (loop_wakeup) or ends the loop.\n/loop lists loops; /loop stop ends them. Loops end when this terminal exits.',
+  selfPacedLoopStarted: 'Loop started with no fixed interval: after each run the model books the next one (loop_wakeup) or ends the loop.\n/loop lists loops; /loop stop ends them. Loops pause when this terminal leaves the session, resume when a terminal opens it again, and end after 7 days.',
   fixedLoopStarted: (interval: string, rounded: boolean, nextRun: string): string =>
-    `Loop started: every ${interval}${rounded ? ' (rounded up to whole minutes)' : ''}, running now and next at ${new Date(nextRun).toLocaleTimeString()}; it ends after 7 days.\n/loop lists loops; /loop stop ends them. Loops end when this terminal exits.`,
+    `Loop started: every ${interval}${rounded ? ' (rounded up to whole minutes)' : ''}, running now and next at ${new Date(nextRun).toLocaleTimeString()}; it ends after 7 days.\n/loop lists loops; /loop stop ends them. Loops pause when this terminal leaves the session and resume when a terminal opens it again.`,
   noSuchLoop: (index: number, count: number): string => count === 0
     ? 'No loops to stop in this session'
     : `No loop ${String(index)}: this session has ${String(count)} (see /loop)`,
   loopsStopped: (count: number): string => count === 1 ? 'Stopped 1 loop' : `Stopped ${String(count)} loops`,
-  leftoverLoops: (count: number): string =>
-    `${count === 1 ? '1 loop' : `${String(count)} loops`} from an earlier terminal still run in this session. /loop lists them; /loop stop ends them.`,
+  loopsResumed: (count: number): string =>
+    `${count === 1 ? '1 loop runs' : `${String(count)} loops run`} in this session again. /loop lists them; /loop stop ends them.`,
   selectedModel: (provider: string, model: string, effort?: string): string =>
     `Model: ${provider}/${model}${effort === undefined ? '' : ` (reasoning: ${effort})`}`,
   imageAdded: (index: number, name: string): string => `Image #${String(index)} added: ${name}`,
