@@ -12,6 +12,7 @@ export const messages = {
     '/help             show commands',
     '/new              create a new session',
     '/resume           choose a recent session',
+    '/rename <name>    name the current session',
     '/model            choose a model',
     '/compact          compact the current session',
     '/context          show context usage (the Context tab of /status)',
@@ -95,6 +96,7 @@ export const messages = {
   statsEmpty: 'No steps yet',
   exporting: 'Exporting the session...',
   exportNoSession: 'No session is open to export',
+  renameNoSession: 'No session is open to rename',
   loopStoppedSteer: 'The user stopped /loop. Do not call loop_wakeup again; finish this run without booking another.',
   reconnecting: 'Host connection lost; reconnecting (a restarted host is picked up from its new URL)...',
   reconnectingSameUrl: 'Host connection lost; reconnecting...',
@@ -153,6 +155,8 @@ export const localized = {
   selectionCopied: (characters: number): string => `Copied ${String(characters)} characters`,
   exported: (path: string, format: 'markdown' | 'zip'): string =>
     `Exported the session ${format === 'zip' ? 'log (ZIP)' : 'as Markdown'} to:\n${path}`,
+  renamed: (title: string): string => `Session renamed: ${title}`,
+  renameUsage: (current: string): string => `Usage: /rename <name>\nCurrent name: ${current}`,
   resumeSession: (sessionId: string, command = 'dsh tui'): string => `\nResume this session with:\n${command} --resume ${sessionId}\n`,
   shellRunning: (command: string): string => `running !${command}`,
   steersSent: (count: number): string => count === 1

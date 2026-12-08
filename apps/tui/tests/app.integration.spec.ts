@@ -476,6 +476,15 @@ describe('terminal prompt lifecycle', () => {
 
       input.write('/loop check CI every 2 hours\r')
       await expect.poll(loopTitles).toEqual(['/loop · every 2h · check CI'])
+
+      // /rename stores a user-owned title on the Host and shows it in the header at once.
+      input.write('/rename\r')
+      await expect.poll(frame).toContain('Usage: /rename <name>')
+      input.write('/rename  Build watch \r')
+      await expect.poll(frame).toContain('Session renamed: Build watch')
+      expect(frame().split('\n')[0]).toContain('Build watch')
+      const listed = await observer.listSessions()
+      expect(JSON.stringify(listed.find(item => item.sessionId === sessionId))).toContain('Build watch')
     } finally {
       input.write('\u0003/quit\r')
       await running

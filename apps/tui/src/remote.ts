@@ -261,6 +261,16 @@ export class TuiRemoteClient {
     }), 'session prompt')
   }
 
+  /**
+   * Set a user-owned Session title.
+   * @param sessionId - Session to rename.
+   * @param title - proposed title; the Host normalizes it.
+   * @returns the title the Host accepted.
+   */
+  async renameSession(sessionId: SessionId, title: string): Promise<string> {
+    return unwrap(await this.context.remote.session.rename({ sessionId, title }), 'session rename').title
+  }
+
   /** Cancel the active turn while retaining pending input. */
   async cancel(sessionId: SessionId): Promise<void> {
     unwrap(await this.context.remote.session.cancel({ sessionId }), 'session cancel')

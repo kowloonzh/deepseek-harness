@@ -212,6 +212,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - 从系统剪贴板读取文本和 PNG/JPEG/WebP/GIF 图片；
 - 采用纯边框、随内容增长的输入框，状态栏位于其下方；
 - `/help`、`/new`、`/resume`、`/model`、`/compact`、`/status` 和 `/exit`（别名 `/quit`）；
+- `/rename <名称>` 为当前会话设置用户自定义标题，Host 会保留它而不再自动生成；标题显示在顶栏和 `/resume` 列表中；
 - queue/steer 投递、待处理消息管理和 Alt+Up 召回；
 - `/queue`、`/retry` 和 `/context`，分别管理待处理输入、继续失败轮次和查看上下文明细；
 - `/loop [间隔] <提示词>` 在当前会话中重复执行提示词：给出间隔（`5m`、`2h`，或句尾的 `every 10 minutes`）时，它是一个按整分钟向上取整的周期性 Host Schedule 任务，立即运行一次并在 7 天后结束；不给间隔时，由模型通过 `loop_wakeup` 工具在 1 分钟到 1 小时后预约下一次运行，或结束循环。`/loop` 列出会话中的循环，`/loop stop [n]` 停止其中一个或全部。TUI 退出时删除它启动的循环；打开仍有循环的会话时，TUI 会给出提示。循环只重复提示词，不重复斜杠命令；
@@ -252,6 +253,7 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 待发送区和 `/queue`；Host 自己排入的消息（例如后台任务完成）显示为 `notice:`，不再当成 steer。
 - [x] `!` 开头的行作为一次性 shell 命令运行。
 - [x] 斜杠补全覆盖本地命令、Host 命令和 skill，并支持 `@path` 补全；菜单把命令名和说明对齐成两列，选中行参考 Claude Code 用强调色加粗显示。
+- [x] `/rename` 设置用户自定义的会话标题。
 - [x] 在 TUI 中回答工具审批和 `ask_user_question`，问题提示采用 Claude Code 风格。
 - [x] `/model` 同时选择模型和推理强度。
 - [x] 状态行显示模型、cwd、上下文、缓存命中率、整个会话的轮数和步数，以及 magpie 订阅额度。
