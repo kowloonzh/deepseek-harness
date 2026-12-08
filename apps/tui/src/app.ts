@@ -95,7 +95,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'compact', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -110,7 +110,6 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   resume: 'Choose a recent session',
   rename: 'Name the current session: /rename <name>',
   model: 'Choose a model',
-  compact: 'Compact the current session',
   status: 'Show session status',
   context: 'Show context and token usage',
   queue: 'Manage pending messages',
@@ -1858,6 +1857,8 @@ export class TuiApp {
       }
       this.requestRender()
     }
+    // A Host command such as /compact can take a while and shows nothing until it settles.
+    this.setNotice(localized.commandRunning(slashName(line)))
     try {
       const result = await this.remote.command(sessionId, line, images.map(image => ({
         type: 'image' as const,
@@ -1875,10 +1876,9 @@ export class TuiApp {
     } catch (error) {
       this.addError(error)
     } finally {
-      if (imageCount > 0) {
-        this.submission = undefined
-        this.requestRender()
-      }
+      if (this.notice === localized.commandRunning(slashName(line))) this.setNotice(undefined)
+      if (imageCount > 0) this.submission = undefined
+      this.requestRender()
     }
   }
 
