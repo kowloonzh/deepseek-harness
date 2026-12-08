@@ -585,8 +585,9 @@ describe('terminal rendering', () => {
     expect(rendered).toContain('粗体')
     expect(rendered).toContain('code')
     expect(rendered).toContain('• 第一项')
-    expect(rendered).toContain('项   │')
-    expect(rendered).toContain('状态 │ open')
+    expect(rendered).toMatch(/^ 项 +值$/mu)
+    expect(rendered).toMatch(/^ 状态 +open$/mu)
+    expect(rendered).not.toContain('│')
     // codex prints the code alone, indented, without the fence's language tag.
     expect(rendered).toMatch(/^  fmt\.Println\("ok"\)$/mu)
     expect(rendered).not.toMatch(/^go$/mu)
@@ -624,17 +625,71 @@ describe('terminal rendering', () => {
     expect(cellLine).toContain('open')
   })
 
-  it('closes an open hyperlink when a narrow table cell has to truncate it', () => {
+  it('wraps a linked table cell in a narrow column and closes the link on every line', () => {
     const url = 'https://tracker.example/browse/ABC-123'
     const markdown = ['| 编号 |', '| --- |', `| [ABC-123 很长的一个标题](${url}) |`].join('\n')
-    // One column with a 12-cell budget forces the cell to truncate.
-    const raw = renderMarkdownLines(markdown, 12).join('\n')
+    // One column with a 12-cell budget: the cell wraps rather than being cut short.
+    const raw = renderMarkdownLines(markdown, 12)
 
-    // A truncated linked cell still opens and closes its target around the visible text.
-    expect(raw).toContain('\u001b]8;;')
-    expect(raw).toContain('…')
-    const opened = raw.split('\u001b]8;;').length - 1
-    expect(opened % 2).toBe(0)
+    expect(raw.join('\n')).not.toContain('…')
+    expect(stripAnsi(raw.join('\n'))).toContain('ABC-123')
+    expect(stripAnsi(raw.join('\n')).replaceAll(/\s/gu, '')).toContain('很长的一个标题')
+    for (const line of raw) {
+      expect(stripAnsi(line).length).toBeLessThanOrEqual(12)
+      expect((line.split('\u001b]8;;').length - 1) % 2).toBe(0)
+    }
+  })
+
+  it('lays tables out as codex does: rules per column, no bars, and wrapped cells', () => {
+    const markdown = [
+      '| Issue | 标题 | 经办人 |',
+      '| --- | --- | --- |',
+      '| #85 | refresh-session 与 logout 并发 http 409 卡死 | alice-smith |',
+      '| #86 | Scanner 读取文件缺少结尾换行符校验 | carol-miller |',
+    ].join('\n')
+
+    expect(renderMarkdownLines(markdown, 80).map(stripAnsi)).toEqual([
+      ' Issue    标题                                            经办人',
+      '━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━',
+      ' #85      refresh-session 与 logout 并发 http 409 卡死    alice-smith',
+      '───────  ──────────────────────────────────────────────  ──────────────',
+      ' #86      Scanner 读取文件缺少结尾换行符校验              carol-miller',
+    ])
+    // Narrower, the title column wraps: CJK breaks anywhere, a Latin word moves down whole.
+    expect(renderMarkdownLines(markdown, 50).map(stripAnsi)).toEqual([
+      ' Issue    标题                       经办人',
+      '━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━',
+      ' #85      refresh-session 与         alice-smith',
+      '          logout 并发 http 409 卡',
+      '          死',
+      '───────  ─────────────────────────  ──────────────',
+      ' #86      Scanner 读取文件缺少结     carol-miller',
+      '          尾换行符校验',
+    ])
+    const header = renderMarkdownLines(markdown, 80)[0] ?? ''
+    expect(header).toContain('\u001b[1m\u001b[33m')
+  })
+
+  it('turns a table that cannot fit into header and value records', () => {
+    const markdown = [
+      '| Issue | 标题 | 经办人 | 标签 |',
+      '| --- | --- | --- | --- |',
+      '| #85 | refresh-session 与 logout 并发 | alice-smith | bug |',
+      '| #86 | Scanner 校验 | carol-miller | bug |',
+    ].join('\n')
+
+    expect(renderMarkdownLines(markdown, 30).map(stripAnsi)).toEqual([
+      ' Issue   #85',
+      ' 标题    refresh-session 与',
+      '         logout 并发',
+      ' 经办人  alice-smith',
+      ' 标签    bug',
+      '──────────────────────────────',
+      ' Issue   #86',
+      ' 标题    Scanner 校验',
+      ' 经办人  carol-miller',
+      ' 标签    bug',
+    ])
   })
 
   it('shows reasoning depths for the picked route and marks the host default', () => {
