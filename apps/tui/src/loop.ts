@@ -197,7 +197,7 @@ export function loopEndsAt(entry: ScheduleCatalogEntry): number | undefined {
  * @returns the loop tasks.
  */
 export function loopTasks(
-  catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId, owned: ReadonlySet<ScheduleCatalogEntry['id']> = new Set(),
+  catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId, owned: ReadonlySet<string> = new Set(),
 ): ScheduleCatalogEntry[] {
   return catalog.filter(entry => entry.target.kind === 'session'
     && entry.target.sessionId === sessionId
@@ -359,4 +359,183 @@ function framedJson(lines: readonly string[], label: string): unknown {
  */
 function rruleInstant(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}/u, '')
+}
+
+/** The Host command, registered by the `loop_wakeup` plugin, through which the TUI edits a Session's loop tasks. */
+export const LOOP_COMMAND = 'tui-loop'
+
+/**
+ * Schedule writes the loop lifecycle needs. The Host command implements them as the receiving
+ * Session, so Schedule sends that Session no change notice; the TUI's fallback uses the Remote.
+ */
+export interface LoopScheduleApi {
+  /** @returns every Host task. */
+  catalog(): Promise<readonly ScheduleCatalogEntry[]>
+  /**
+   * @param request - the task to create.
+   * @returns the stored task.
+   */
+  create(request: ScheduleCreateRequest): Promise<ScheduleCatalogEntry>
+  /**
+   * @param id - the task.
+   * @param active - false pauses, true resumes.
+   */
+  setActive(id: ScheduleCatalogEntry['id'], active: boolean): Promise<void>
+  /** @param id - the task to delete. */
+  remove(id: ScheduleCatalogEntry['id']): Promise<void>
+}
+
+/**
+ * {@link LoopScheduleApi} over the Remote Schedule methods. Schedule then sends the Session a
+ * change notice for each write.
+ * @param remote - Remote Schedule methods.
+ * @param remote.scheduleCatalog - lists every task.
+ * @param remote.createSchedule - creates a task.
+ * @param remote.setScheduleActive - pauses or resumes a task.
+ * @param remote.deleteSchedule - deletes a task.
+ * @returns the writes.
+ */
+export function remoteLoopApi(remote: {
+  scheduleCatalog(): Promise<readonly ScheduleCatalogEntry[]>
+  createSchedule(request: ScheduleCreateRequest): Promise<ScheduleCatalogEntry>
+  setScheduleActive(id: ScheduleCatalogEntry['id'], active: boolean): Promise<void>
+  deleteSchedule(id: ScheduleCatalogEntry['id']): Promise<void>
+}): LoopScheduleApi {
+  return {
+    catalog: () => remote.scheduleCatalog(),
+    create: request => remote.createSchedule(request),
+    setActive: (id, active) => remote.setScheduleActive(id, active),
+    remove: id => remote.deleteSchedule(id),
+  }
+}
+
+/** A self-paced loop the TUI started whose first link `loop_wakeup` has not booked yet. */
+export interface StartedSelfPacedLoop {
+  readonly prompt: string
+  readonly endsAt: number
+}
+
+/** One request of the {@link LOOP_COMMAND} Host command, always about the receiving Session. */
+export type LoopCommandRequest =
+  | { readonly op: 'create'; readonly request: ScheduleCreateRequest }
+  | { readonly op: 'delete'; readonly ids: readonly string[] }
+  | { readonly op: 'clear-self-paced' }
+  | { readonly op: 'pause'; readonly owned: readonly string[]; readonly running: boolean; readonly started?: StartedSelfPacedLoop }
+  | { readonly op: 'resume'; readonly owned: readonly string[] }
+
+/**
+ * Delete every self-paced link of a Session in any status, so a new self-paced loop starts its
+ * own end time.
+ * @param api - Schedule writes.
+ * @param sessionId - the Session.
+ */
+export async function clearSelfPacedLinks(api: LoopScheduleApi, sessionId: SessionId): Promise<void> {
+  for (const entry of loopTasks(await api.catalog(), sessionId).filter(isSelfPacedTask)) await api.remove(entry.id)
+}
+
+/**
+ * Pause the loops of a Session the TUI is leaving. When a self-paced run is still in flight and
+ * has booked nothing yet, a paused run is booked in its place; `loop_wakeup` then keeps the run
+ * it books paused too.
+ * @param api - Schedule writes.
+ * @param sessionId - the Session being left.
+ * @param options - loop tasks this terminal created, whether a turn of the Session runs, and the
+ * self-paced loop this terminal started there, if any.
+ * @param options.owned - ids of loop tasks this terminal created.
+ * @param options.running - whether a turn of the Session is running.
+ * @param options.started - the self-paced loop this terminal started in the Session.
+ */
+export async function pauseSessionLoops(api: LoopScheduleApi, sessionId: SessionId, options: {
+  readonly owned: ReadonlySet<string>
+  readonly running: boolean
+  readonly started?: StartedSelfPacedLoop | undefined
+}): Promise<void> {
+  const tasks = loopTasks(await api.catalog(), sessionId, options.owned)
+  for (const entry of tasks.filter(item => item.status === 'active')) await api.setActive(entry.id, false)
+  const selfPaced = tasks.filter(isSelfPacedTask)
+  if (!options.running || selfPaced.some(item => item.status !== 'ended')) return
+  // Once loop_wakeup has booked a link, the link and not the start record describes the loop.
+  const started = selfPaced.length === 0 ? options.started : undefined
+  const [latest] = selfPaced.sort((left, right) => Date.parse(right.scheduledAt) - Date.parse(left.scheduledAt))
+  const prompt = started?.prompt ?? (latest === undefined ? undefined : promptOfRunText(latest.prompt).trim())
+  const endsAt = started?.endsAt ?? (latest === undefined ? undefined : loopEndsAt(latest))
+  if (prompt === undefined || endsAt === undefined || endsAt <= Date.now()) return
+  const task = await api.create({
+    title: loopTitle('self-paced', prompt),
+    prompt: selfPacedRunText(prompt, endsAt),
+    timing: { kind: 'after', after_seconds: MIN_WAKEUP_SECONDS },
+    target: { kind: 'session', sessionId },
+  })
+  await api.setActive(task.id, false)
+}
+
+/**
+ * Resume the loops a Session had paused and delete the ones that ended or are past their 7-day end.
+ * @param api - Schedule writes.
+ * @param sessionId - the Session being opened.
+ * @param owned - ids of loop tasks this terminal created.
+ * @returns how many loops run in the Session now.
+ */
+export async function resumeSessionLoops(api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>): Promise<number> {
+  const now = Date.now()
+  let count = 0
+  for (const entry of loopTasks(await api.catalog(), sessionId, owned)) {
+    const endsAt = loopEndsAt(entry)
+    if (entry.status === 'ended' || (endsAt !== undefined && endsAt <= now)) {
+      await api.remove(entry.id)
+      continue
+    }
+    if (entry.status === 'paused') await api.setActive(entry.id, true)
+    count++
+  }
+  return count
+}
+
+/**
+ * Read one {@link LOOP_COMMAND} request from its JSON input.
+ * @param text - the command input.
+ * @returns the request, or undefined when the input is not one.
+ */
+export function parseLoopCommandRequest(text: string): LoopCommandRequest | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch (error) {
+    // Input that is not JSON is not a request; the command reports it as invalid.
+    void error
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null || !('op' in value)) return undefined
+  const strings = (items: unknown): items is string[] => Array.isArray(items) && items.every(item => typeof item === 'string')
+  switch (value.op) {
+    case 'create':
+      return 'request' in value && typeof value.request === 'object' && value.request !== null
+        ? { op: 'create', request: value.request as ScheduleCreateRequest }
+        : undefined
+    case 'delete':
+      return 'ids' in value && strings(value.ids) ? { op: 'delete', ids: value.ids } : undefined
+    case 'clear-self-paced':
+      return { op: 'clear-self-paced' }
+    case 'resume':
+      return 'owned' in value && strings(value.owned) ? { op: 'resume', owned: value.owned } : undefined
+    case 'pause': {
+      if (!('owned' in value) || !strings(value.owned) || !('running' in value) || typeof value.running !== 'boolean') return undefined
+      const started = 'started' in value ? value.started : undefined
+      if (started === undefined) return { op: 'pause', owned: value.owned, running: value.running }
+      if (typeof started !== 'object' || started === null || !('prompt' in started) || !('endsAt' in started)
+        || typeof started.prompt !== 'string' || typeof started.endsAt !== 'number') return undefined
+      return { op: 'pause', owned: value.owned, running: value.running, started: { prompt: started.prompt, endsAt: started.endsAt } }
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Whether a task is a link of a self-paced loop.
+ * @param entry - a Host task.
+ * @returns true for a task titled as a self-paced loop run.
+ */
+export function isSelfPacedTask(entry: { readonly title: string }): boolean {
+  return entry.title.startsWith(SELF_PACED_TITLE_PREFIX)
 }
