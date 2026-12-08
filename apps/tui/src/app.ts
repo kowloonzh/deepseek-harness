@@ -36,21 +36,21 @@ import { magpieProvider, readMagpieQuota, type QuotaWindow } from './quota.ts'
 import { NEXT_PROMPT_COMMAND, SUGGEST_ENV } from './suggest.ts'
 import { exportTarget } from './export.ts'
 import {
+  LOOP_COMMAND,
+  LOOP_LIFETIME_MS,
+  clearSelfPacedLinks,
   describeLoops,
   fixedLoopRequest,
-  LOOP_LIFETIME_MS,
-  MIN_WAKEUP_SECONDS,
-  SELF_PACED_TITLE_PREFIX,
   intervalLabel,
-  loopEndsAt,
   loopIntervalMinutes,
-  loopTasks,
-  loopTitle,
   parseLoopCommand,
-  promptOfRunText,
+  pauseSessionLoops,
+  remoteLoopApi,
+  resumeSessionLoops,
   selfPacedRunText,
   sessionSchedules,
 } from './loop.ts'
+import type { LoopCommandRequest, LoopScheduleApi } from './loop.ts'
 import { TuiError } from './error.ts'
 import {
   selectedText,
@@ -130,10 +130,6 @@ const DEFAULT_IMAGE_LIMITS = {
 const QUEUE_MODE = 'queue' as const
 /** How long leaving waits for the current Session's loops to be paused before closing the connection. */
 const LOOP_RELEASE_WAIT_MS = 2_000
-
-function isSelfPaced(entry: ScheduleCatalogEntry): boolean {
-  return entry.title.startsWith(SELF_PACED_TITLE_PREFIX)
-}
 /** Grace after `stop` for `dispose` to finish before the process exits anyway. */
 const FINAL_EXIT_GRACE_MS = 3_000
 /**
@@ -1669,22 +1665,23 @@ export class TuiApp {
    * self-paced loop's later runs are booked by the model through `loop_wakeup`.
    */
   private async startLoop(sessionId: SessionId, prompt: string, intervalSeconds: number | undefined): Promise<void> {
+    const remote = this.remote
     if (intervalSeconds === undefined) {
       // A new self-paced loop replaces the Session's earlier one, including its delivered links,
       // so loop_wakeup starts a new end time instead of carrying an old one forward.
-      const catalog = await this.remote.scheduleCatalog()
-      for (const entry of loopTasks(catalog, sessionId).filter(isSelfPaced)) await this.remote.deleteSchedule(entry.id)
+      await this.loopRequest(remote, sessionId, { op: 'clear-self-paced' }, api => clearSelfPacedLinks(api, sessionId))
       const endsAt = Date.now() + LOOP_LIFETIME_MS
       this.selfPacedLoops.set(sessionId, { prompt, endsAt })
-      await this.remote.prompt(sessionId, buildPromptContent(selfPacedRunText(prompt, endsAt), []), QUEUE_MODE)
+      await remote.prompt(sessionId, buildPromptContent(selfPacedRunText(prompt, endsAt), []), QUEUE_MODE)
       this.addSystem(localized.selfPacedLoopStarted)
       return
     }
-    const task = await this.remote.createSchedule(fixedLoopRequest(prompt, intervalSeconds, sessionId, Date.now()))
+    const request = fixedLoopRequest(prompt, intervalSeconds, sessionId, Date.now())
+    const task = await this.loopRequest(remote, sessionId, { op: 'create', request }, api => api.create(request))
     this.startedLoopTasks.add(task.id)
     const minutes = loopIntervalMinutes(intervalSeconds)
     this.addSystem(localized.fixedLoopStarted(intervalLabel(minutes), minutes * 60 !== intervalSeconds, task.scheduledAt))
-    await this.remote.prompt(sessionId, buildPromptContent(prompt, []), QUEUE_MODE)
+    await remote.prompt(sessionId, buildPromptContent(prompt, []), QUEUE_MODE)
   }
 
   /**
@@ -1699,7 +1696,11 @@ export class TuiApp {
       this.setNotice(localized.noSuchLoop(which, loops.length))
       return
     }
-    for (const entry of chosen) await this.remote.deleteSchedule(entry.id)
+    const ids = chosen.map(entry => entry.id)
+    await this.loopRequest(this.remote, sessionId, { op: 'delete', ids }, async (api) => {
+      for (const id of ids) await api.remove(id)
+      return null
+    })
     if (which === 'all' && this.state.running && (chosen.length > 0 || this.selfPacedLoops.has(sessionId))) {
       await this.remote.prompt(sessionId, buildPromptContent(messages.loopStoppedSteer, []), 'steer')
     }
@@ -1708,32 +1709,37 @@ export class TuiApp {
   }
 
   /**
+   * Run one loop task write through the Host's {@link LOOP_COMMAND}, which acts as the Session so
+   * Schedule sends it no change notice. A Host whose `tui-loop` plugin predates the command runs
+   * `fallback` over the Remote instead, and the Session then receives the notices.
+   * @param remote - the Host connection.
+   * @param sessionId - the Session the request is about.
+   * @param request - the command request.
+   * @param fallback - the same write over the Remote.
+   * @returns the request's result.
+   */
+  private async loopRequest<T>(
+    remote: TuiRemoteClient, sessionId: SessionId, request: LoopCommandRequest, fallback: (api: LoopScheduleApi) => Promise<T>,
+  ): Promise<T> {
+    const execution = await remote.command(sessionId, `/${LOOP_COMMAND} ${JSON.stringify(request)}`)
+    if (execution === undefined) return fallback(remoteLoopApi(remote))
+    if (execution.result.kind !== 'success') throw new Error(execution.result.text)
+    // The command answers with the JSON of the same value the fallback returns.
+    return JSON.parse(execution.result.text ?? 'null') as T
+  }
+
+  /**
    * Pause the loops of a Session this terminal is leaving, so they do not run while no one has
-   * it open; {@link resumeLoops} starts them again. When a self-paced run is still in flight and
-   * has booked nothing yet, a paused run is booked in its place: `loop_wakeup` then keeps the run
-   * it books paused too.
+   * it open; {@link resumeLoops} starts them again.
    * @param remote - the Host connection.
    * @param sessionId - the Session being left.
    * @param running - whether a turn of that Session is running.
    */
   private async pauseLoops(remote: TuiRemoteClient, sessionId: SessionId, running: boolean): Promise<void> {
-    const tasks = loopTasks(await remote.scheduleCatalog(), sessionId, this.startedLoopTasks)
-    for (const entry of tasks.filter(item => item.status === 'active')) await remote.setScheduleActive(entry.id, false)
-    const selfPaced = tasks.filter(isSelfPaced)
-    // Once loop_wakeup has booked a link, the link and not the start record describes the loop.
-    const started = selfPaced.length === 0 ? this.selfPacedLoops.get(sessionId) : undefined
-    if (!running || selfPaced.some(item => item.status !== 'ended')) return
-    const [latest] = selfPaced.sort((left, right) => Date.parse(right.scheduledAt) - Date.parse(left.scheduledAt))
-    const prompt = started?.prompt ?? (latest === undefined ? undefined : promptOfRunText(latest.prompt).trim())
-    const endsAt = started?.endsAt ?? (latest === undefined ? undefined : loopEndsAt(latest))
-    if (prompt === undefined || endsAt === undefined || endsAt <= Date.now()) return
-    const task = await remote.createSchedule({
-      title: loopTitle('self-paced', prompt),
-      prompt: selfPacedRunText(prompt, endsAt),
-      timing: { kind: 'after', after_seconds: MIN_WAKEUP_SECONDS },
-      target: { kind: 'session', sessionId },
-    })
-    await remote.setScheduleActive(task.id, false)
+    const started = this.selfPacedLoops.get(sessionId)
+    const owned = [...this.startedLoopTasks]
+    await this.loopRequest(remote, sessionId, { op: 'pause', owned, running, ...(started === undefined ? {} : { started }) },
+      async (api) => { await pauseSessionLoops(api, sessionId, { owned: new Set(owned), running, started }); return null })
   }
 
   /**
@@ -1770,17 +1776,9 @@ export class TuiApp {
    */
   private async resumeLoops(sessionId: SessionId): Promise<void> {
     try {
-      const now = Date.now()
-      let count = 0
-      for (const entry of loopTasks(await this.remote.scheduleCatalog(), sessionId, this.startedLoopTasks)) {
-        const endsAt = loopEndsAt(entry)
-        if (entry.status === 'ended' || (endsAt !== undefined && endsAt <= now)) {
-          await this.remote.deleteSchedule(entry.id)
-          continue
-        }
-        if (entry.status === 'paused') await this.remote.setScheduleActive(entry.id, true)
-        count++
-      }
+      const owned = [...this.startedLoopTasks]
+      const count = await this.loopRequest(this.remote, sessionId, { op: 'resume', owned },
+        api => resumeSessionLoops(api, sessionId, new Set(owned)))
       if (count > 0 && this.state.sessionId === sessionId) this.addSystem(localized.loopsResumed(count))
     } catch (error) {
       // The resume is best effort; /loop still lists paused loops and /loop stop ends them.
@@ -2085,7 +2083,7 @@ export class TuiApp {
       const merged = new Map(this.localSlashSuggestions().map(item => [item.name, item]))
       if (commands.status === 'fulfilled') {
         for (const command of commands.value) {
-          if (command.name === NEXT_PROMPT_COMMAND) continue
+          if (command.name === NEXT_PROMPT_COMMAND || command.name === LOOP_COMMAND) continue
           if (!merged.has(command.name)) {
             merged.set(command.name, {
               name: command.name,

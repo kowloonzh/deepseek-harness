@@ -1,6 +1,6 @@
 /** Full terminal send/reply lifecycle through the keyless Web replay host. */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -9,6 +9,7 @@ import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { TuiApp } from '../src/app.ts'
 import { normalizeEntryUrl } from '../src/host.ts'
 import { loopTitle, selfPacedRunText } from '../src/loop.ts'
+import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
 import { TuiRemoteClient } from '../src/remote.ts'
 import { EmulatedTerminal } from './terminal.ts'
 
@@ -377,6 +378,8 @@ describe('terminal prompt lifecycle', () => {
       { name: 'tui-next-prompt', description: 'internal' },
     ]
     remote.command = async (_id, line) => {
+      // Loop task writes on open are not suggestion requests; an unknown command sends them over the Remote.
+      if (line.startsWith('/tui-loop ')) return undefined
       lines.push(line)
       return { commandId: 'cmd-1', result: { kind: 'success', text: 'sort them by count' } } as never
     }
@@ -418,8 +421,14 @@ describe('terminal prompt lifecycle', () => {
     }
   }, 30_000)
 
-  it('starts, lists, and stops loops through the Host schedule, pauses them on exit, and resumes them on reopen', async () => {
-    const host = await launchWebScaffold({ compareReplaySession: false })
+  it.each([
+    ['the tui-loop command', true],
+    ['the Remote fallback', false],
+  ])('starts, lists, and stops loops, pauses them on exit, and resumes them on reopen, through %s', async (_label, plugin) => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
+    const overlay = join(directory, 'loop.overlay.yml')
+    await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
+    const host = await launchWebScaffold({ compareReplaySession: false, ...(plugin ? { extraOverlayPath: overlay } : {}) })
     const input = new PassThrough()
     const output = new PassThrough()
     const stdin = input as NodeJS.ReadStream
@@ -551,6 +560,7 @@ describe('terminal prompt lifecycle', () => {
       input.destroy()
       output.destroy()
       await host.close()
+      await rm(directory, { recursive: true, force: true })
     }
   }, 60_000)
 })

@@ -9,7 +9,9 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import { describe, expect, it } from 'vitest'
 import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
-import { LOOP_LIFETIME_MS, fixedLoopRequest, loopEndsAt, promptOfRunText, selfPacedRunText } from '../src/loop.ts'
+import type { CommandExecution } from '@deepseek-ai/dsh-commands'
+import { LOOP_COMMAND, LOOP_LIFETIME_MS, fixedLoopRequest, loopEndsAt, promptOfRunText, selfPacedRunText } from '../src/loop.ts'
+import type { LoopCommandRequest } from '../src/loop.ts'
 
 describe('loop_wakeup Host plugin', () => {
   it('replaces the pending run of the calling Session, keeps its end time and pause, and cancels it on stop', async () => {
@@ -80,6 +82,50 @@ describe('loop_wakeup Host plugin', () => {
       expect((await call({ prompt: 'check the build', delay_seconds: 300, reason: 'next scan' })).value)
         .toMatchObject({ code: 'fixed_loop' })
       expect((await pending()).map(entry => entry.title)).toEqual(['/loop · every 5m · check the build'])
+    } finally {
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('pauses, resumes, creates, and deletes loop tasks as the Session, which gets no change notice', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
+    const overlay = join(directory, 'loop.overlay.yml')
+    await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
+    const host = await launchWebScaffold({ compareReplaySession: false, extraOverlayPath: overlay })
+    try {
+      const { ctx } = host
+      const sessionId = brandString<SessionId>('tui-loop-command')
+      const { agent } = await ctx.agents.create({ sessionId })
+      const notices: string[] = []
+      const inject = agent.inject.bind(agent)
+      agent.inject = (message) => {
+        notices.push(JSON.stringify(message.content))
+        inject(message)
+      }
+      const run = async (request: LoopCommandRequest): Promise<CommandExecution | undefined> =>
+        ctx.commands.execute(agent, `/${LOOP_COMMAND} ${JSON.stringify(request)}`, [], new AbortController().signal)
+      const tasks = async () => (await ctx.schedule.catalog())
+        .filter(entry => entry.target.kind === 'session' && entry.target.sessionId === sessionId)
+
+      const created = await run({ op: 'create', request: fixedLoopRequest('check the build', 300, sessionId, Date.now()) })
+      expect(created?.result.kind).toBe('success')
+      expect((await run({ op: 'pause', owned: [], running: false }))?.result.kind).toBe('success')
+      expect((await tasks()).map(entry => entry.status)).toEqual(['paused'])
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ kind: 'success', text: '1' })
+      expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
+      expect((await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) }))?.result.kind).toBe('success')
+      expect(await tasks()).toEqual([])
+      expect(notices.filter(text => text.includes('[SCHEDULE CHANGE]'))).toEqual([])
+
+      // A task of another Session is out of reach, and malformed input is refused.
+      expect((await run({ op: 'create', request: fixedLoopRequest('x', 300, brandString<SessionId>('other'), Date.now()) }))?.result.kind).toBe('error')
+      expect((await ctx.commands.execute(agent, `/${LOOP_COMMAND} {"op":"pause"}`, [], new AbortController().signal))?.result.kind).toBe('error')
+
+      // The same write made without the Session as actor, as the Remote makes it, notifies it.
+      const task = await ctx.schedule.create(fixedLoopRequest('check CI', 300, sessionId, Date.now()))
+      await ctx.schedule.edit({ id: task.id, action: 'update', patch: { active: false } })
+      await expect.poll(() => notices.filter(text => text.includes('[SCHEDULE CHANGE]')).length).toBeGreaterThan(0)
     } finally {
       await host.close()
       await rm(directory, { recursive: true, force: true })
