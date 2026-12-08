@@ -211,7 +211,8 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
   和会话滚动的多行输入；
 - 从系统剪贴板读取文本和 PNG/JPEG/WebP/GIF 图片；
 - 采用纯边框、随内容增长的输入框，状态栏位于其下方；
-- `/help`、`/new`、`/resume`、`/model`、`/compact`、`/status` 和 `/exit`（别名 `/quit`）；
+- `/help`、`/new`、`/resume`、`/model`、`/status` 和 `/exit`（别名 `/quit`）；
+- `/compact` 在 Agent 空闲时执行 Host 的手动压缩，运行期间状态栏会显示进度，完成后对话记录中会说明压缩了多少内容，或无法压缩的原因；
 - `/rename <名称>` 为当前会话设置用户自定义标题，Host 会保留它而不再自动生成；标题显示在顶栏和 `/resume` 列表中；
 - queue/steer 投递、待处理消息管理和 Alt+Up 召回；
 - `/queue`、`/retry` 和 `/context`，分别管理待处理输入、继续失败轮次和查看上下文明细；
