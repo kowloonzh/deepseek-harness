@@ -1029,82 +1029,233 @@ function listLines(list: Tokens.List, width: number): string[] {
   return lines
 }
 
+/** Spaces inside each cell, on both sides, as codex's `TABLE_CELL_PADDING`. */
+const TABLE_CELL_PADDING = 1
+/** Blank cells between two columns; each column's rule stops short of it. */
+const TABLE_COLUMN_GAP = 2
+/** Narrowest content width a column may shrink to before the table turns into records. */
+const TABLE_MIN_COLUMN = 3
+/** A wrapped row taller than this, in enough rows, reads better as records. */
+const TABLE_TALL_ROW_LINES = 6
+const TABLE_HEADER_STYLE = `${BOLD}${YELLOW}`
+const TABLE_RULE_STYLE = DIM
+
+/**
+ * A Markdown table laid out as codex does: bold accent headers over a heavy rule, a light rule
+ * between body rows, and no vertical bars. Each column draws its own rule segment, with a gap
+ * between columns. Cells wrap inside their column rather than being cut short. When the
+ * columns cannot fit, or wrapping would turn most rows into tall narrow strips, each body row
+ * becomes a record of `header  value` lines instead.
+ * @param table - the parsed table.
+ * @param width - the terminal cells available.
+ * @returns the rendered lines.
+ */
 function tableLines(table: Tokens.Table, width: number): string[] {
   const columns = table.header.length
   if (columns === 0) return []
-  const separatorWidth = 3
-  const minimumTotal = columns * 3 + (columns - 1) * separatorWidth
-  if (minimumTotal > width) return tableFallbackLines(table, width)
-  const natural = table.header.map((cell, column) => Math.max(
-    3,
-    displayWidth(plainInline(cell.tokens)),
-    ...table.rows.map(row => displayWidth(plainInline(row[column]?.tokens ?? []))),
-  ))
-  const limits = [...natural]
-  while (limits.reduce((sum, value) => sum + value, 0) + (columns - 1) * separatorWidth > width) {
-    let widest = 0
-    for (let index = 1; index < limits.length; index += 1) {
-      if ((limits[index] ?? 0) > (limits[widest] ?? 0)) widest = index
-    }
-    const current = limits[widest] ?? 3
-    if (current <= 3) break
-    limits[widest] = current - 1
+  const header = table.header.map(cell => inlineChars(cell.tokens, {}))
+  const rows = table.rows.map(row => table.header.map((_, column) => inlineChars(row[column]?.tokens ?? [], {})))
+  const widths = tableColumnWidths(header, rows, width)
+  if (widths === undefined || tableRowsAreCramped(header, rows, widths)) {
+    return rows.length === 0 ? [] : tableRecordLines(header, rows, width)
   }
-  const separator = limits.map(value => '─'.repeat(value)).join(`${DIM}─┼─${RESET}`)
+  const align = (column: number): 'center' | 'left' | 'right' => table.align[column] ?? 'left'
   const lines = [
-    tableRow(table.header, limits, table.align, true),
-    separator,
-    ...table.rows.map(row => tableRow(row, limits, table.align, false)),
+    ...tableRowLines(header, widths, align, TABLE_HEADER_STYLE),
+    tableRule(widths, '━'),
   ]
+  for (const [index, row] of rows.entries()) {
+    if (index > 0) lines.push(tableRule(widths, '─'))
+    lines.push(...tableRowLines(row, widths, align, ''))
+  }
   return lines
 }
 
-function tableRow(
-  cells: readonly Tokens.TableCell[],
+/**
+ * Content widths per column: each column's natural width, then the widest column gives up one
+ * cell at a time until the table, with its padding and gaps, fits.
+ * @returns the widths, or undefined when even the narrowest columns cannot fit.
+ */
+function tableColumnWidths(
+  header: readonly StyledChar[][],
+  rows: readonly StyledChar[][][],
+  width: number,
+): number[] | undefined {
+  const columns = header.length
+  const chrome = columns * TABLE_CELL_PADDING * 2 + (columns - 1) * TABLE_COLUMN_GAP
+  const budget = width - chrome
+  if (budget < columns * TABLE_MIN_COLUMN) return undefined
+  const widths = header.map((cell, column) => Math.max(
+    TABLE_MIN_COLUMN,
+    charsWidth(cell),
+    ...rows.map(row => charsWidth(row[column] ?? [])),
+  ))
+  while (widths.reduce((sum, value) => sum + value, 0) > budget) {
+    let widest = 0
+    for (let index = 1; index < widths.length; index += 1) {
+      if ((widths[index] ?? 0) > (widths[widest] ?? 0)) widest = index
+    }
+    widths[widest] = (widths[widest] ?? TABLE_MIN_COLUMN) - 1
+  }
+  return widths
+}
+
+/** Below this width, a column that splits a word or its header is too cramped to scan, as codex's. */
+const TABLE_SCANNABLE_WIDTH = 12
+
+/**
+ * Whether the columns are too cramped to read as a table, after codex's record heuristic: a
+ * narrow column splits its header, or at least a third of the body rows (one, for a single row)
+ * split a word in a narrow column or wrap taller than {@link TABLE_TALL_ROW_LINES}.
+ */
+function tableRowsAreCramped(
+  header: readonly StyledChar[][],
+  rows: readonly StyledChar[][][],
   widths: readonly number[],
-  aligns: readonly ('center' | 'left' | 'right' | null)[],
-  header: boolean,
-): string {
-  const values = widths.map((width, index) => {
-    const cell = cells[index]
-    const chars = padCell(fitChars(inlineChars(cell?.tokens ?? [], {}), width), width, cell?.align ?? aligns[index] ?? 'left')
-    if (!header) return formatStyledLine(chars)
-    return `${BOLD}${formatStyledLine(chars)}${RESET}`
-  })
-  return values.join(` ${DIM}│${RESET} `)
+): boolean {
+  if (rows.length === 0) return false
+  const narrow = (column: number): boolean => (widths[column] ?? 0) < TABLE_SCANNABLE_WIDTH
+  if (header.some((cell, column) => narrow(column) && charsWidth(cell) > (widths[column] ?? 0))) return true
+  const cramped = rows.filter(row => row.some((cell, column) =>
+    (narrow(column) && longestWordWidth(cell) > (widths[column] ?? 0))
+    || wrapCellChars(cell, widths[column] ?? TABLE_MIN_COLUMN).length > TABLE_TALL_ROW_LINES)).length
+  return cramped >= (rows.length === 1 ? 1 : Math.max(2, Math.ceil(rows.length / 3)))
+}
+
+/** The widest run of narrow, non-space characters: a word that wrapping cannot break. */
+function longestWordWidth(chars: readonly StyledChar[]): number {
+  let longest = 0
+  let current = 0
+  for (const char of chars) {
+    const width = characterWidth(char.char)
+    current = char.char === ' ' || char.char === '\n' || width > 1 ? 0 : current + width
+    longest = Math.max(longest, current)
+  }
+  return longest
+}
+
+/** One table row, as many lines as its tallest wrapped cell. */
+function tableRowLines(
+  cells: readonly StyledChar[][],
+  widths: readonly number[],
+  align: (column: number) => 'center' | 'left' | 'right',
+  style: string,
+): string[] {
+  const wrapped = cells.map((cell, column) => wrapCellChars(cell, widths[column] ?? TABLE_MIN_COLUMN))
+  const height = Math.max(1, ...wrapped.map(lines => lines.length))
+  const pad = (count: number): StyledChar[] => Array.from({ length: count }, () => ({ char: ' ', style: '' }))
+  const lines: string[] = []
+  for (let line = 0; line < height; line += 1) {
+    const chars: StyledChar[] = []
+    for (const [column, cellLines] of wrapped.entries()) {
+      if (column > 0) chars.push(...pad(TABLE_COLUMN_GAP))
+      const content = (cellLines[line] ?? []).map(char => style === '' ? char : { ...char, style: `${style}${char.style}` })
+      chars.push(...pad(TABLE_CELL_PADDING), ...padCell(content, widths[column] ?? 0, align(column)), ...pad(TABLE_CELL_PADDING))
+    }
+    while (chars.length > 0 && chars.at(-1)?.char === ' ' && chars.at(-1)?.link === undefined) chars.pop()
+    lines.push(formatStyledLine(chars))
+  }
+  return lines
+}
+
+/** The rule under a row: one segment per column, spanning its padding, with the column gap left blank. */
+function tableRule(widths: readonly number[], char: '━' | '─'): string {
+  const segments = widths.map(value => char.repeat(value + TABLE_CELL_PADDING * 2))
+  return `${TABLE_RULE_STYLE}${segments.join(' '.repeat(TABLE_COLUMN_GAP))}${RESET}`
 }
 
 /**
- * Truncate one cell's styled characters to its column width, keeping each character's
- * terminal link. A cell that overflows ends in an ellipsis, so a linked value cannot be
- * silently shortened without a visible marker.
- * @param chars - the cell's inline characters with their styles and links.
- * @param width - the column width in terminal cells.
- * @returns characters whose displayed width is at most `width`.
+ * Body rows as records, as codex's key/value fallback: each field is ` header  value` with the
+ * values aligned and wrapped beside the headers, and a light rule between records. When even
+ * that leaves too little room for values, the header takes its own line and the value is
+ * indented below it.
  */
-function fitChars(chars: readonly StyledChar[], width: number): StyledChar[] {
-  if (chars.reduce((sum, char) => sum + characterWidth(char.char), 0) <= width) return [...chars]
-  const kept: StyledChar[] = []
+function tableRecordLines(header: readonly StyledChar[][], rows: readonly StyledChar[][][], width: number): string[] {
+  const labelWidth = Math.max(0, ...header.map(charsWidth))
+  const indent = 1 + labelWidth + 2
+  const aligned = width - indent >= 12
+  const lines: string[] = []
+  const space = (count: number): StyledChar[] => Array.from({ length: count }, () => ({ char: ' ', style: '' }))
+  const label = (cell: readonly StyledChar[]): StyledChar[] => cell.map(char => ({ ...char, style: `${TABLE_HEADER_STYLE}${char.style}` }))
+  for (const [index, row] of rows.entries()) {
+    if (index > 0) lines.push(`${TABLE_RULE_STYLE}${'─'.repeat(Math.max(1, width))}${RESET}`)
+    for (const [column, value] of row.entries()) {
+      const name = header[column] ?? []
+      if (aligned) {
+        for (const [line, chars] of wrapCellChars(value, width - indent).entries()) {
+          const prefix = line === 0
+            ? [...space(1), ...label(name), ...space(labelWidth - charsWidth(name) + 2)]
+            : space(indent)
+          lines.push(formatStyledLine([...prefix, ...chars]))
+        }
+        continue
+      }
+      for (const chars of wrapCellChars(label(name), Math.max(1, width - 1))) lines.push(formatStyledLine([...space(1), ...chars]))
+      for (const chars of wrapCellChars(value, Math.max(1, width - 2))) lines.push(formatStyledLine([...space(2), ...chars]))
+    }
+  }
+  return lines
+}
+
+/**
+ * Wrap a cell's characters to its column. CJK text breaks between any two characters; a word
+ * of narrow characters moves to the next line whole, and is split only when it is longer than
+ * the column. Every character keeps its style and terminal link.
+ * @returns at least one line, each at most `width` cells wide.
+ */
+function wrapCellChars(chars: readonly StyledChar[], width: number): StyledChar[][] {
+  const lines: StyledChar[][] = []
+  let line: StyledChar[] = []
   let cells = 0
   for (const char of chars) {
+    if (char.char === '\n') {
+      lines.push(line)
+      line = []
+      cells = 0
+      continue
+    }
     const charWidth = characterWidth(char.char)
-    if (cells + charWidth > width - 1) break
-    kept.push(char)
+    if (cells + charWidth > width && line.length > 0) {
+      // A narrow character continues a word: move the word down, breaking after the last space
+      // (which is dropped) or after the last wide character, where CJK text may break.
+      const breakAt = charWidth === 1 && char.char !== ' '
+        ? line.findLastIndex(item => item.char === ' ' || characterWidth(item.char) > 1)
+        : -1
+      if (breakAt >= 0 && breakAt < line.length - 1) {
+        const dropped = line[breakAt]?.char === ' ' ? 1 : 0
+        lines.push(line.slice(0, breakAt + 1 - dropped))
+        line = line.slice(breakAt + 1)
+      } else {
+        lines.push(line)
+        line = []
+      }
+      cells = charsWidth(line)
+      if (char.char === ' ' && line.length === 0) continue
+    }
+    line.push(char)
     cells += charWidth
   }
-  kept.push({ char: '…', style: '' })
-  return kept
+  lines.push(line)
+  return lines.map((item) => {
+    const trimmed = [...item]
+    while (trimmed.at(-1)?.char === ' ') trimmed.pop()
+    return trimmed
+  })
+}
+
+function charsWidth(chars: readonly StyledChar[]): number {
+  return chars.reduce((sum, char) => sum + characterWidth(char.char), 0)
 }
 
 /**
  * Pad a cell's characters to its column width on the requested side.
- * @param chars - characters already fitted to the column.
+ * @param chars - characters already wrapped to the column.
  * @param width - the column width in terminal cells.
  * @param align - cell, column, or default left alignment.
- * @returns characters plus trailing spaces reaching exactly `width` cells.
+ * @returns characters plus spaces reaching exactly `width` cells.
  */
 function padCell(chars: readonly StyledChar[], width: number, align: 'center' | 'left' | 'right'): StyledChar[] {
-  const remaining = Math.max(0, width - chars.reduce((sum, char) => sum + characterWidth(char.char), 0))
+  const remaining = Math.max(0, width - charsWidth(chars))
   const left = align === 'right' ? remaining : align === 'center' ? Math.floor(remaining / 2) : 0
   const right = remaining - left
   return [
@@ -1112,67 +1263,6 @@ function padCell(chars: readonly StyledChar[], width: number, align: 'center' | 
     ...chars,
     ...Array.from({ length: right }, () => ({ char: ' ', style: '' })),
   ]
-}
-
-function tableFallbackLines(table: Tokens.Table, width: number): string[] {
-  return table.rows.map((row) => {
-    const value = table.header.map((header, index) => {
-      const cell = row[index]
-      return `${plainInline(header.tokens)}: ${plainInline(cell?.tokens ?? [])}`
-    }).join(' · ')
-    return fit(value, width)
-  })
-}
-
-function plainInline(tokens: readonly Token[]): string {
-  let result = ''
-  for (const token of tokens) {
-    switch (token.type) {
-      case 'text':
-        result += (token as Tokens.Text).text
-        break
-      case 'escape':
-        result += (token as Tokens.Escape).text
-        break
-      case 'strong':
-        result += plainInline((token as Tokens.Strong).tokens)
-        break
-      case 'em':
-        result += plainInline((token as Tokens.Em).tokens)
-        break
-      case 'del':
-        result += plainInline((token as Tokens.Del).tokens)
-        break
-      case 'codespan':
-        result += (token as Tokens.Codespan).text
-        break
-      case 'link':
-        result += (token as Tokens.Link).text
-        break
-      case 'image': {
-        const image = token as Tokens.Image
-        result += `[image: ${image.text || image.href}]`
-        break
-      }
-      case 'br':
-        result += '\n'
-        break
-      case 'checkbox':
-        result += (token as Tokens.Checkbox).checked ? '[x] ' : '[ ] '
-        break
-      case 'html':
-        result += (token as Tokens.HTML).text
-        break
-      default:
-        {
-          const children = tokenChildren(token)
-          if (children !== undefined) result += plainInline(children)
-          else result += sanitize(token.raw)
-        }
-        break
-    }
-  }
-  return result
 }
 
 function tokenChildren(token: Token): readonly Token[] | undefined {
