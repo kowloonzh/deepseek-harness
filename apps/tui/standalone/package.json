@@ -1,7 +1,7 @@
 {
   "name": "@kowloonzh/dsh-tui",
   "//version": "Derived when packing: the pinned @deepseek-ai/dsh version plus `release` (0.2.3 -> 0.2.3-tui.<release>, 0.2.3-alpha.2 -> 0.2.3-alpha.2.tui.<release>). Bump `release` for a TUI-only release; reset it to 1 when the Host version changes.",
-  "release": 1,
+  "release": 2,
   "description": "Unofficial codex-style terminal frontend for DeepSeek Harness, running on the web profile Host",
   "keywords": [
     "deepseek",
