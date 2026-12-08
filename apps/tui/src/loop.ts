@@ -5,7 +5,12 @@
  * A fixed loop is one recurring Host task that ends 7 days after it starts. A self-paced loop
  * is a chain of one-shot Host tasks: each run ends with the model calling `loop_wakeup`, which
  * books the next run. Both deliver to the Session that started them and carry the title prefix
- * {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share.
+ * {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share. Both end
+ * {@link LOOP_LIFETIME_MS} after they start: a fixed loop through its rrule `UNTIL`, a self-paced
+ * loop through the end time its run text carries.
+ *
+ * A loop follows its Session, not a terminal: the TUI pauses a Session's loops when it leaves the
+ * Session and resumes them when it opens the Session again, deleting the ones past their end.
  *
  * The `/loop` listing is wider than that prefix: it shows every active task delivering to the
  * Session, since the model can retitle a loop with `schedule_edit` or start its own recurring
@@ -25,8 +30,8 @@ export const LOOP_WAKEUP_TOOL = 'loop_wakeup'
 export const MIN_WAKEUP_SECONDS = 60
 /** Longest wait between two self-paced runs, in seconds. */
 export const MAX_WAKEUP_SECONDS = 3600
-/** How long a fixed loop keeps running, in milliseconds. */
-export const FIXED_LOOP_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
+/** How long a loop keeps running after it starts, in milliseconds, paused time included. */
+export const LOOP_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
 
 /** Schedule task titles are bounded by the Host. */
 const MAX_TITLE_CHARS = 120
@@ -133,7 +138,7 @@ export function fixedLoopRequest(prompt: string, intervalSeconds: number, sessio
   const minutes = loopIntervalMinutes(intervalSeconds)
   const rrule = [
     `DTSTART:${rruleInstant(now)}`,
-    `RRULE:FREQ=MINUTELY;INTERVAL=${String(minutes)};UNTIL=${rruleInstant(now + FIXED_LOOP_LIFETIME_MS)}`,
+    `RRULE:FREQ=MINUTELY;INTERVAL=${String(minutes)};UNTIL=${rruleInstant(now + LOOP_LIFETIME_MS)}`,
   ].join('\n')
   return {
     title: loopTitle(`every ${intervalLabel(minutes)}`, prompt),
@@ -144,19 +149,59 @@ export function fixedLoopRequest(prompt: string, intervalSeconds: number, sessio
 }
 
 /**
- * The text of one self-paced run: the prompt, then how to keep the loop going or end it.
- * The TUI sends it for the first run and `loop_wakeup` books it for every later one.
+ * The text of one self-paced run: the prompt, then how to keep the loop going or end it, and
+ * when the loop ends. The TUI sends it for the first run and `loop_wakeup` books it for every
+ * later one, carrying the end time forward.
  * @param prompt - the repeated prompt.
+ * @param endsAt - when the loop ends, in epoch milliseconds.
  * @returns model-visible text.
  */
-export function selfPacedRunText(prompt: string): string {
+export function selfPacedRunText(prompt: string, endsAt: number): string {
   return [
     prompt,
     '',
     `(This prompt runs in a /loop with no fixed interval. When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt`,
     `unchanged and a delay_seconds from ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)} that fits what you are waiting for,`,
-    'or call it with stop: true when the work is complete or no longer needs repeating.)',
+    'or call it with stop: true when the work is complete or no longer needs repeating.',
+    `${ENDS_AT_LABEL}${new Date(endsAt).toISOString()}.)`,
   ].join('\n')
+}
+
+const ENDS_AT_LABEL = 'The loop ends at '
+
+/**
+ * When a loop task ends: the `UNTIL` of a fixed loop's rrule, or the end time a self-paced run
+ * text carries.
+ * @param entry - a Host task.
+ * @returns epoch milliseconds, or undefined when the task states no end.
+ */
+export function loopEndsAt(entry: ScheduleCatalogEntry): number | undefined {
+  if (entry.kind === 'rrule') {
+    const until = /;UNTIL=(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/u.exec(entry.rrule)
+    if (until === null) return undefined
+    const [year, month, day, hour, minute, second] = until.slice(1).map(Number)
+    return Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute, second)
+  }
+  const index = entry.prompt.lastIndexOf(ENDS_AT_LABEL)
+  if (index < 0) return undefined
+  const time = Date.parse(entry.prompt.slice(index + ENDS_AT_LABEL.length).replace(/\.\)$/u, ''))
+  return Number.isNaN(time) ? undefined : time
+}
+
+/**
+ * Every task of one Session, in any status, that belongs to a loop: titled as one, or listed in
+ * `owned` because this terminal created it.
+ * @param catalog - every Host task.
+ * @param sessionId - the Session.
+ * @param owned - ids of loop tasks this terminal created.
+ * @returns the loop tasks.
+ */
+export function loopTasks(
+  catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId, owned: ReadonlySet<ScheduleCatalogEntry['id']> = new Set(),
+): ScheduleCatalogEntry[] {
+  return catalog.filter(entry => entry.target.kind === 'session'
+    && entry.target.sessionId === sessionId
+    && (isLoopTask(entry) || owned.has(entry.id)))
 }
 
 /**
@@ -170,21 +215,21 @@ export function promptOfRunText(text: string): string {
 }
 
 /**
- * Every active task that delivers to one Session, soonest run first: what `/loop` lists and stops.
+ * Every active or paused task that delivers to one Session, soonest run first: what `/loop` lists and stops.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @returns its tasks, loops and others alike.
  */
 export function sessionSchedules(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
   return catalog
-    .filter(entry => entry.status === 'active'
+    .filter(entry => entry.status !== 'ended'
       && entry.target.kind === 'session'
       && entry.target.sessionId === sessionId)
     .sort((left, right) => Date.parse(left.scheduledAt) - Date.parse(right.scheduledAt))
 }
 
 /**
- * The active tasks of one Session that still carry the `/loop` title prefix, soonest run first.
+ * The active or paused tasks of one Session that still carry the `/loop` title prefix, soonest run first.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @returns its loop-titled tasks.
@@ -255,7 +300,8 @@ export function describeLoops(entries: readonly ScheduleCatalogEntry[], now: num
       const loop = isLoopTask(entry)
       // A loop title repeats the pace it started with; the pace shown is read from the timing.
       const name = loop ? entry.title.replace(/^\/loop · [^·]+ · /u, '') : entry.title
-      return `${String(index + 1)}. [${loop ? 'loop' : 'schedule'}] ${schedulePace(entry)} · ${name}  (next run ${untilLabel(Date.parse(entry.scheduledAt) - now)})`
+      const next = entry.status === 'paused' ? 'paused' : `next run ${untilLabel(Date.parse(entry.scheduledAt) - now)}`
+      return `${String(index + 1)}. [${loop ? 'loop' : 'schedule'}] ${schedulePace(entry)} · ${name}  (${next})`
     }),
     '',
     'Stop one with /loop stop <n>, or all with /loop stop',
