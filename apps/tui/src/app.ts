@@ -39,10 +39,12 @@ import {
   describeLoops,
   fixedLoopRequest,
   intervalLabel,
+  isLoopTask,
   loopIntervalMinutes,
   parseLoopCommand,
   selfPacedRunText,
   sessionLoops,
+  sessionSchedules,
 } from './loop.ts'
 import { TuiError } from './error.ts'
 import {
@@ -261,6 +263,8 @@ export class TuiApp {
   private readonly loopSessions = new Set<SessionId>()
   /** Sessions this terminal started a self-paced `/loop` in. */
   private readonly selfPacedSessions = new Set<SessionId>()
+  /** Fixed-loop tasks this terminal created, released on exit even after a retitle. */
+  private readonly startedLoopTasks = new Set<ScheduleCatalogEntry['id']>()
   /** Deletion of this terminal's loops, started when it stops; settles within {@link LOOP_RELEASE_WAIT_MS}. */
   private loopRelease: Promise<void> = Promise.resolve()
   /** Where the transcript view sits; a reading position stays on its content as rows arrive. */
@@ -1631,7 +1635,7 @@ export class TuiApp {
           this.setNotice(command.message)
           return
         case 'list':
-          this.addSystem(describeLoops(await this.sessionLoops(sessionId), Date.now()))
+          this.addSystem(describeLoops(await this.sessionSchedules(sessionId), Date.now()))
           return
         case 'stop':
           await this.stopLoops(sessionId, command.which)
@@ -1653,6 +1657,10 @@ export class TuiApp {
     return sessionLoops(await this.remote.scheduleCatalog(), sessionId)
   }
 
+  private async sessionSchedules(sessionId: SessionId): Promise<ScheduleCatalogEntry[]> {
+    return sessionSchedules(await this.remote.scheduleCatalog(), sessionId)
+  }
+
   /**
    * Start a loop and send its first run now. A fixed loop is one recurring Host task; a
    * self-paced loop's later runs are booked by the model through `loop_wakeup`.
@@ -1666,6 +1674,7 @@ export class TuiApp {
       return
     }
     const task = await this.remote.createSchedule(fixedLoopRequest(prompt, intervalSeconds, sessionId, Date.now()))
+    this.startedLoopTasks.add(task.id)
     const minutes = loopIntervalMinutes(intervalSeconds)
     this.addSystem(localized.fixedLoopStarted(intervalLabel(minutes), minutes * 60 !== intervalSeconds, task.scheduledAt))
     await this.remote.prompt(sessionId, buildPromptContent(prompt, []), QUEUE_MODE)
@@ -1677,7 +1686,7 @@ export class TuiApp {
    * no pending task yet and would otherwise start the loop again.
    */
   private async stopLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
-    const loops = await this.sessionLoops(sessionId)
+    const loops = await this.sessionSchedules(sessionId)
     const chosen = which === 'all' ? loops : loops.slice(which - 1, which)
     if (which !== 'all' && chosen.length === 0) {
       this.setNotice(localized.noSuchLoop(which, loops.length))
@@ -1702,7 +1711,10 @@ export class TuiApp {
     const release = (async () => {
       const catalog = await remote.scheduleCatalog()
       for (const sessionId of sessions) {
-        for (const entry of sessionLoops(catalog, sessionId)) await remote.deleteSchedule(entry.id)
+        // A loop-titled task, or a fixed loop this terminal started and the model retitled since;
+        // other tasks of the Session, such as ones the model created, outlive the terminal.
+        const owned = sessionSchedules(catalog, sessionId).filter(entry => isLoopTask(entry) || this.startedLoopTasks.has(entry.id))
+        for (const entry of owned) await remote.deleteSchedule(entry.id)
       }
     })()
     let timer: NodeJS.Timeout | undefined
