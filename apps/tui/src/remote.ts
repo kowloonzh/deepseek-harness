@@ -315,6 +315,15 @@ export class TuiRemoteClient {
     unwrap(await this.context.remote.schedule.edit({ id, action: 'delete' }), 'schedule delete')
   }
 
+  /**
+   * Pause or resume one Host scheduled task. Resuming computes its next future occurrence.
+   * @param id - the task.
+   * @param active - false pauses, true resumes.
+   */
+  async setScheduleActive(id: ScheduleId, active: boolean): Promise<void> {
+    unwrap(await this.context.remote.schedule.edit({ id, action: 'update', patch: { active } }), active ? 'schedule resume' : 'schedule pause')
+  }
+
   /** Select a model for the current Session. */
   async selectModel(
     sessionId: SessionId,

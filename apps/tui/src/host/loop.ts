@@ -4,24 +4,30 @@
  *
  * Each call replaces the calling Session's pending self-paced run with a one-shot Host Schedule
  * task that delivers the run text back to that Session after `delay_seconds`, or with nothing when
- * `stop` is set, so a Session never holds two pending wakeups. The TUI writes this plugin into the
+ * `stop` is set, so a Session never holds two pending wakeups. The new run keeps the loop's end
+ * time, and stays paused when the replaced one was paused because the TUI left the Session; past
+ * the end time nothing is booked. The TUI writes this plugin into the
  * Web profile patch at the Host root; a root tool registration is inherited by every preset.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { ScheduleInputError } from '@deepseek-ai/dsh-schedule'
+import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import {
+  LOOP_LIFETIME_MS,
   LOOP_WAKEUP_TOOL,
   MAX_WAKEUP_SECONDS,
   MIN_WAKEUP_SECONDS,
   SELF_PACED_TITLE_PREFIX,
+  loopEndsAt,
+  loopTasks,
   loopTitle,
+  promptOfRunText,
   selfPacedRunText,
-  sessionLoops,
   sessionSchedules,
 } from '../loop.ts'
 
@@ -37,13 +43,14 @@ const DESCRIPTION = [
   `The next run delivers the same prompt to this session after delay_seconds, clamped to ${String(MIN_WAKEUP_SECONDS)}-${String(MAX_WAKEUP_SECONDS)}.`,
   'Pick the delay from what you are waiting for: a short one while something changes quickly, a long one while nothing is expected soon.',
   'Booking replaces any run already booked; stop: true cancels it and ends the loop.',
+  'The loop ends 7 days after it started; after that nothing more is booked.',
 ].join(' ')
 
 /** Model-visible result of one call. */
 type WakeupResult =
   | { readonly scheduled: true; readonly delaySeconds: number; readonly runAt: string }
   | { readonly stopped: true }
-  | { readonly code: 'subagent_session' | 'invalid_prompt' | 'fixed_loop' | 'internal_error'; readonly message: string }
+  | { readonly code: 'subagent_session' | 'invalid_prompt' | 'fixed_loop' | 'loop_ended' | 'internal_error'; readonly message: string }
 
 /**
  * Register the tool while the Host Schedule service is available.
@@ -76,18 +83,29 @@ function registerWakeup(ctx: Context): void {
         return { code: 'invalid_prompt', message: 'prompt must repeat the loop prompt.' }
       }
       try {
-        if (args.stop !== true && await hasFixedLoop(ctx, agent, prompt)) {
+        const sessionId = agent.session.id
+        const catalog = await ctx.schedule.catalog()
+        if (args.stop !== true && hasFixedLoop(catalog, sessionId, prompt)) {
           return { code: 'fixed_loop', message: 'This prompt already repeats on a fixed interval; nothing needs booking.' }
         }
-        await cancelPending(ctx, agent, exec.signal)
+        // Every earlier link of the Session's self-paced loop, delivered or pending, gives way to the
+        // new one, which keeps the loop's end time and stays paused while the TUI has left the Session.
+        const links = loopTasks(catalog, sessionId).filter(entry => entry.title.startsWith(SELF_PACED_TITLE_PREFIX))
+        const own = links.filter(entry => promptOfRunText(entry.prompt).trim() === prompt)
+        const ends = own.map(loopEndsAt).filter(time => time !== undefined)
+        const endsAt = ends.length === 0 ? Date.now() + LOOP_LIFETIME_MS : Math.max(...ends)
+        const paused = own.some(entry => entry.status === 'paused')
+        for (const entry of links) await ctx.schedule.edit({ id: entry.id, action: 'delete' }, sessionId, exec.signal)
         if (args.stop === true) return { stopped: true }
+        if (Date.now() >= endsAt) return { code: 'loop_ended', message: 'This loop reached its 7-day end; nothing more is booked.' }
         const delaySeconds = clampDelay(args.delay_seconds)
         const task = await ctx.schedule.create({
           title: loopTitle('self-paced', prompt),
-          prompt: selfPacedRunText(prompt),
+          prompt: selfPacedRunText(prompt, endsAt),
           timing: { kind: 'after', after_seconds: delaySeconds },
-          target: { kind: 'session', sessionId: agent.session.id },
-        }, agent.session.id, exec.signal)
+          target: { kind: 'session', sessionId },
+        }, sessionId, exec.signal)
+        if (paused) await ctx.schedule.edit({ id: task.id, action: 'update', patch: { active: false } }, sessionId, exec.signal)
         return { scheduled: true, delaySeconds, runAt: task.scheduledAt }
       } catch (error: unknown) {
         if (error instanceof ScheduleInputError) return { code: 'internal_error', message: error.message }
@@ -113,18 +131,10 @@ export function clampDelay(requested: number | undefined): number {
   return Math.min(MAX_WAKEUP_SECONDS, Math.max(MIN_WAKEUP_SECONDS, Math.round(requested)))
 }
 
-async function hasFixedLoop(ctx: Context, agent: Agent, prompt: string): Promise<boolean> {
+function hasFixedLoop(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId, prompt: string): boolean {
   // Any task of the Session repeating this prompt counts, including a fixed loop the model retitled.
-  return sessionSchedules(await ctx.schedule.catalog(), agent.session.id)
+  return sessionSchedules(catalog, sessionId)
     .some(entry => !entry.title.startsWith(SELF_PACED_TITLE_PREFIX) && entry.prompt.trim() === prompt)
-}
-
-async function cancelPending(ctx: Context, agent: Agent, signal: AbortSignal | undefined): Promise<void> {
-  const pending = sessionLoops(await ctx.schedule.catalog(), agent.session.id)
-    .filter(entry => entry.title.startsWith(SELF_PACED_TITLE_PREFIX))
-  for (const entry of pending) {
-    await ctx.schedule.edit({ id: entry.id, action: 'delete' }, agent.session.id, signal)
-  }
 }
 
 function renderValue(_args: unknown, value: unknown): ContentBlock[] {
