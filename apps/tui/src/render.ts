@@ -1890,7 +1890,7 @@ function overlayLines(overlay: Overlay, width: number, height: number, view: Ren
     case 'status':
       return statusPanelLines(overlay, width, height, view)
     case 'sessions':
-      return sessionOverlayLines(overlay, width, height)
+      return sessionOverlayLines(overlay, width, height, view.state.sessionId)
     case 'models':
       return modelOverlayLines(overlay, width, height)
     case 'queue':
@@ -1973,25 +1973,76 @@ function queueOverlayLines(
   ]
 }
 
-function sessionOverlayLines(
+/** Rows one Session takes in the `/resume` picker: its title, its details, and a gap. */
+const SESSION_PICKER_ROWS = 3
+
+/**
+ * The `/resume` picker laid out as the slash menu: each Session is its title, with the accent
+ * `❯` and bold when highlighted, over a dim line of when it last changed, where it runs, and
+ * whether it is the open or a running one; a blank row keeps the Sessions apart.
+ * @param overlay - the open picker.
+ * @param width - available columns.
+ * @param height - available rows.
+ * @param current - the Session this terminal has open, marked in its details.
+ * @param now - the clock the ages are taken from.
+ * @returns overlay rows, top to bottom.
+ */
+export function sessionOverlayLines(
   overlay: Extract<Overlay, { kind: 'sessions' }>,
   width: number,
   height: number,
+  current?: string,
+  now = Date.now(),
 ): string[] {
-  const window = pickerWindow(overlay.items.length, overlay.index, Math.max(1, height - 5))
+  // The heading, its gap, and the hint with its gap take four rows; the last Session needs no gap.
+  const visible = Math.max(1, Math.floor((height - 4 + 1) / SESSION_PICKER_ROWS))
+  const window = pickerWindow(overlay.items.length, overlay.index, visible)
+  const lead = displayWidth(SLASH_MENU_INDENT) + 2
+  const textWidth = Math.max(8, width - lead)
+  const rows = overlay.items.slice(window.start, window.end).flatMap((item, offset) => {
+    const active = window.start + offset === overlay.index
+    const marker = active ? `${ACCENT}${BOLD}❯${RESET} ` : '  '
+    const title = fit(sessionTitle(item), textWidth)
+    const details = [
+      sessionAge(item.updatedAt, now),
+      ...(item.cwd === undefined ? [] : [shortenHome(item.cwd)]),
+      ...(String(item.sessionId) === current ? [messages.currentSession] : []),
+      ...(item.running ? [messages.runningSession] : []),
+    ].join(' · ')
+    return [
+      ...(offset === 0 ? [] : ['']),
+      `${SLASH_MENU_INDENT}${marker}${active ? `${ACCENT}${BOLD}${title}${RESET}` : title}`,
+      `${SLASH_MENU_INDENT}  ${DIM}${fit(details, textWidth)}${RESET}`,
+    ]
+  })
+  const position = overlay.items.length > visible
+    ? ` ${DIM}${String(overlay.index + 1)}/${String(overlay.items.length)}${RESET}`
+    : ''
   return [
-    `${BOLD}${messages.sessionPicker}${RESET}`,
+    `${BOLD}${messages.sessionPicker}${RESET}${position}`,
     '',
-    ...overlay.items.slice(window.start, window.end).map((item, offset) => {
-      const index = window.start + offset
-      const marker = index === overlay.index ? `${CYAN}>${RESET}` : ' '
-      const title = sessionTitle(item)
-      const cwd = item.cwd === undefined ? '' : ` ${DIM}${item.cwd}${RESET}`
-      return `${marker} ${fit(`${title}${cwd}`, width - 2)}`
-    }),
+    ...rows,
     '',
-    `${DIM}${messages.chooseSession}${RESET}`,
+    `${DIM}${fit(messages.chooseSession, width)}${RESET}`,
   ]
+}
+
+/**
+ * How long ago a Session last changed, in the largest whole unit; past a month, its date.
+ * @param updatedAt - the Session's last change, epoch milliseconds.
+ * @param now - the current time, epoch milliseconds.
+ * @returns a short age such as `5m ago`.
+ */
+export function sessionAge(updatedAt: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - updatedAt) / 60_000)
+  if (minutes < 1) return messages.justNow
+  if (minutes < 60) return `${String(minutes)}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${String(hours)}h ago`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${String(days)}d ago`
+  const date = new Date(updatedAt)
+  return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
 function modelOverlayLines(
