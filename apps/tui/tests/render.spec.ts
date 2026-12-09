@@ -11,6 +11,8 @@ import {
   renderMarkdownLines,
   renderView,
   selectedText,
+  sessionAge,
+  sessionOverlayLines,
   TerminalRenderer,
   type RenderViewOptions,
   type TranscriptPosition,
@@ -1171,3 +1173,54 @@ function stripAnsi(value: string): string {
     // terminal expands LF; the visible text keeps only the newline.
     .replaceAll('\r\n', '\n')
 }
+
+describe('session picker', () => {
+  const now = Date.UTC(2026, 11, 9, 12)
+  const summary = (id: string, title: string, minutesAgo: number, extra: { cwd?: string; running?: boolean } = {}) => ({
+    sessionId: brandString<SessionId>(id),
+    updatedAt: now - minutesAgo * 60_000,
+    agentAvailable: false,
+    running: extra.running ?? false,
+    blank: false,
+    ...(extra.cwd === undefined ? {} : { cwd: extra.cwd }),
+    projections: { values: { title } },
+  })
+
+  it('gives each Session a title row over a dim details row, apart from the next', () => {
+    const items = [
+      summary('a', 'Fix the loop numbers', 3, { cwd: '/srv/repo', running: true }),
+      summary('b', 'Restyle tables', 60 * 26),
+    ]
+    const lines = sessionOverlayLines({ kind: 'sessions', items, index: 0 }, 60, 20, 'b', now).map(stripAnsi)
+    expect(lines).toEqual([
+      'Sessions',
+      '',
+      '  ❯ Fix the loop numbers',
+      '    3m ago · /srv/repo · running',
+      '',
+      '    Restyle tables',
+      '    1d ago · current',
+      '',
+      '↑/↓ choose · Enter open · Esc close',
+    ])
+  })
+
+  it('shows as many Sessions as fit and where the highlight is', () => {
+    const items = Array.from({ length: 10 }, (_, index) => summary(String(index), `Session ${String(index)}`, index))
+    const lines = sessionOverlayLines({ kind: 'sessions', items, index: 9 }, 60, 12, undefined, now).map(stripAnsi)
+    expect(lines[0]).toBe('Sessions 10/10')
+    expect(lines.filter(line => line.startsWith('  ❯ ') || /^ {4}Session/u.test(line))).toEqual([
+      '    Session 7',
+      '    Session 8',
+      '  ❯ Session 9',
+    ])
+  })
+
+  it('ages a Session in its largest whole unit and dates it past a month', () => {
+    expect(sessionAge(now - 10_000, now)).toBe('just now')
+    expect(sessionAge(now - 59 * 60_000, now)).toBe('59m ago')
+    expect(sessionAge(now - 5 * 3_600_000, now)).toBe('5h ago')
+    expect(sessionAge(now - 29 * 86_400_000, now)).toBe('29d ago')
+    expect(sessionAge(new Date(2026, 0, 2).getTime(), now)).toBe('2026-01-02')
+  })
+})

@@ -105,6 +105,9 @@ export const messages = {
   statusPanelHint: '←/→ or Tab switch tabs · Esc close',
   newSession: 'New session',
   unnamedSession: 'Untitled session',
+  currentSession: 'current',
+  runningSession: 'running',
+  justNow: 'just now',
   statusLabels: {
     session: 'Session',
     title: 'Title',
