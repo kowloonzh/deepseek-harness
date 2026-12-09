@@ -241,6 +241,7 @@ The first version implements:
 - text and PNG/JPEG/WebP/GIF image capture from the system clipboard;
 - a growing composer with plain borders and the status line underneath;
 - `/help`, `/new`, `/resume`, `/model`, `/status`, and `/exit` (alias `/quit`);
+- `/resume` lists each Session as its title over a dim line of when it last changed, its directory, and whether it is the open or a running one, with a blank row between Sessions and the highlight's position when the list scrolls;
 - `/compact` runs the Host's manual compaction while the agent is idle; the status row shows it running, and the transcript reports what it compacted or why it could not;
 - `/rename <name>` to give the current Session a user-owned title, which the Host keeps instead of generating one; it shows in the header and in `/resume`;
 - queue/steer delivery, pending-message management, and Alt+Up recall;
