@@ -58,6 +58,70 @@ export interface SessionPicker {
   readonly kind: 'sessions'
   readonly items: readonly SessionSummary[]
   index: number
+  /** The `/resume` search term the items matched; absent when the picker lists every Session. */
+  readonly query?: string
+}
+
+/**
+ * A Session's title from its projection hints.
+ * @param item - a listed Session.
+ * @returns the non-blank title, or undefined when the Session has none yet.
+ */
+export function sessionTitleText(item: { readonly projections?: { readonly values: unknown } }): string | undefined {
+  const values = item.projections?.values
+  if (typeof values !== 'object' || values === null || !('title' in values)) return undefined
+  const title = values.title
+  return typeof title === 'string' && title.trim() !== '' ? title : undefined
+}
+
+/** What `/resume <term>` resolved to: one Session to open, or the Sessions that match. */
+export type SessionLookup =
+  | { readonly kind: 'open'; readonly sessionId: SessionSummary['sessionId'] }
+  | { readonly kind: 'matches'; readonly items: readonly SessionSummary[] }
+
+/**
+ * Resolve the argument of `/resume`. A Session id, or a prefix of one (with or without its
+ * `session-` lead) that names exactly one Session, opens that Session. Otherwise every
+ * whitespace-separated word must appear, ignoring case, in the Session's title, directory, or id;
+ * Sessions whose title holds every word come before the others. Only when no Session matches
+ * that way does a word match a title holding its characters in order, so `dply` finds "Deploy".
+ * Each group keeps the Host's order, newest first.
+ * @param items - the Host's Sessions, newest first.
+ * @param term - the trimmed, non-empty text after `/resume`.
+ * @returns the Session to open, or the matches, which may be none.
+ */
+export function lookupSessions(items: readonly SessionSummary[], term: string): SessionLookup {
+  const exact = items.find(item => String(item.sessionId) === term)
+  if (exact !== undefined) return { kind: 'open', sessionId: exact.sessionId }
+  if (!/\s/u.test(term)) {
+    const prefix = term.toLowerCase()
+    const named = items.filter((item) => {
+      const id = String(item.sessionId).toLowerCase()
+      return id.startsWith(prefix) || id.replace(/^session-/u, '').startsWith(prefix)
+    })
+    if (named.length === 1 && named[0] !== undefined && prefix.length >= 4) return { kind: 'open', sessionId: named[0].sessionId }
+  }
+  const words = term.toLowerCase().split(/\s+/u).filter(word => word !== '')
+  const titles = new Map(items.map(item => [item, (sessionTitleText(item) ?? '').toLowerCase()]))
+  const titled = items.filter(item => words.every(word => titles.get(item)?.includes(word) === true))
+  const elsewhere = items.filter((item) => {
+    if (titled.includes(item)) return false
+    const text = [titles.get(item), item.cwd ?? '', String(item.sessionId)].join('\n').toLowerCase()
+    return words.every(word => text.includes(word))
+  })
+  if (titled.length + elsewhere.length > 0) return { kind: 'matches', items: [...titled, ...elsewhere] }
+  return { kind: 'matches', items: items.filter(item => words.every(word => inOrder(word, titles.get(item) ?? ''))) }
+}
+
+/** Whether every character of `word` appears in `text` in the same order. */
+function inOrder(word: string, text: string): boolean {
+  let at = 0
+  for (const char of Array.from(word)) {
+    const found = text.indexOf(char, at)
+    if (found < 0) return false
+    at = found + char.length
+  }
+  return true
 }
 
 /**
