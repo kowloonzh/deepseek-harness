@@ -11,7 +11,7 @@ export const messages = {
   help: [
     '/help             show commands',
     '/new              create a new session',
-    '/resume           choose a recent session',
+    '/resume [term]    choose a recent session; a session ID opens it, other text searches titles and directories',
     '/rename <name>    name the current session',
     '/model            choose a model',
     '/compact          compact older history on the Host (while the agent is idle)',
@@ -69,6 +69,8 @@ export const messages = {
   steersKeptBehindQueue: 'Turn interrupted · steer messages kept: queued messages are ahead of them, so they were not sent',
   steersKeptWithAttachments: 'Turn interrupted · steer messages with attachments kept; they go with your next message',
   noSavedSessions: 'No saved sessions',
+  sessionsMatching: (term: string): string => `matching "${term}"`,
+  noSessionsMatch: (term: string): string => `No sessions match "${term}"`,
   loading: 'Loading...',
   loadingCommands: 'Loading commands and skills...',
   noMatches: 'No matches',
