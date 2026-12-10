@@ -262,7 +262,8 @@ describe('terminal prompt lifecycle', () => {
         input.write('\u001b[A')
         await expect.poll(() => draftText(app)).toBe('/help')
         input.write('\u001b[A')
-        await expect.poll(() => draftText(app)).toBe('/export')
+        // The composer row also shows the argument syntax after the completed name.
+        await expect.poll(() => draftText(app)).toBe('/export [zip|path]')
         input.write('\u001b[B')
         await expect.poll(() => draftText(app)).toBe('/help')
         input.write('\u001b[B')
@@ -331,6 +332,10 @@ describe('terminal prompt lifecycle', () => {
       input.write('\u0015')
       input.write('/resume')
       await expect.poll(frame).toMatch(/❯ \/resume +Choose a recent session/u)
+      // The composer row shows the argument syntax after the name until an argument is typed.
+      await expect.poll(frame).toMatch(/│ ❯ \/resume \[session ID or search term\]/u)
+      input.write(' x')
+      await expect.poll(frame).not.toContain('[session ID or search term]')
       input.write('\u0015')
       input.write('/')
       await expect.poll(frame).toMatch(/\/help +Show commands/u)
@@ -522,6 +527,19 @@ describe('terminal prompt lifecycle', () => {
       expect(frame().split('\n')[0]).toContain('Build watch')
       const listed = await observer.listSessions()
       expect(JSON.stringify(listed.find(item => item.sessionId === sessionId))).toContain('Build watch')
+
+      // /resume with a term lists the matching Sessions; with an id it opens that Session.
+      input.write('/resume bld wtch\r')
+      await expect.poll(frame).toContain('Sessions matching "bld wtch"')
+      expect(frame()).toMatch(/❯ Build watch/u)
+      input.write('\u001b')
+      await expect.poll(frame).not.toContain('Sessions matching')
+      input.write('/resume no-such-session-title\r')
+      await expect.poll(frame).toContain('No sessions match "no-such-session-title"')
+      input.write(`/resume ${String(sessionId)}\r`)
+      // Opening reloads the Session's transcript from the Host, which drops the local notices.
+      await expect.poll(frame).not.toContain('No sessions match')
+      expect(frame()).not.toContain('Sessions matching')
     } finally {
       input.write('\u0003/quit\r')
       await running

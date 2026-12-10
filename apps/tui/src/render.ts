@@ -10,7 +10,7 @@ import type {
   QuestionPrompt,
   SlashSuggestion,
 } from './ui.ts'
-import { STATUS_TABS } from './ui.ts'
+import { sessionTitleText, STATUS_TABS } from './ui.ts'
 import type { ClipboardImage } from './clipboard.ts'
 import { highlightCode, highlightCommand } from './highlight.ts'
 import { formatQuota, type QuotaWindow } from './quota.ts'
@@ -209,6 +209,8 @@ export interface RenderViewOptions {
   readonly quota?: readonly QuotaWindow[] | undefined
   /** A suggested next message, drawn dim in an empty composer; Tab takes it. */
   readonly placeholder?: string | undefined
+  /** The argument syntax of the command the composer holds, drawn dim after it. */
+  readonly argumentHint?: string | undefined
 }
 
 /**
@@ -347,6 +349,7 @@ export class TerminalRenderer {
       width,
       Math.max(1, paneRows - 2),
       options.placeholder,
+      options.argumentHint,
     )
     const above = Math.max(0, paneRows - composer.lines.length)
     const indicator = options.overlay === undefined && options.state.running && above > 0
@@ -1838,6 +1841,7 @@ function composerLines(
   width: number,
   maxInnerRows: number,
   placeholder?: string,
+  argumentHint?: string,
 ): {
   readonly lines: string[]
   readonly cursorLine: number
@@ -1868,6 +1872,13 @@ function composerLines(
     }),
   ]
   while (innerRows.length < 1) innerRows.push(boxContent(' ', '', width))
+  const lastText = allTextRows[allTextRows.length - 1]
+  if (argumentHint !== undefined && allTextRows.length === 1 && lastText !== undefined && start === 0) {
+    // The hint follows the typed command on its row and is never text in the composer.
+    const gap = lastText.endsWith(' ') ? '' : ' '
+    const room = contentWidth - displayWidth(lastText) - gap.length
+    if (room >= 4) innerRows[visibleChipRows.length] = boxContent(`${CYAN}❯${RESET}`, `${lastText}${gap}${DIM}${fit(argumentHint, room)}${RESET}`, width)
+  }
   if (input === '' && images.length === 0 && placeholder !== undefined && placeholder !== '') {
     // The cursor stays at the start: the suggestion is not text in the composer until Tab.
     innerRows[0] = boxContent(`${CYAN}❯${RESET}`, `${DIM}${fit(placeholder, contentWidth)}${RESET}`, width)
@@ -2018,8 +2029,9 @@ export function sessionOverlayLines(
   const position = overlay.items.length > visible
     ? ` ${DIM}${String(overlay.index + 1)}/${String(overlay.items.length)}${RESET}`
     : ''
+  const query = overlay.query === undefined ? '' : ` ${DIM}${fit(messages.sessionsMatching(overlay.query), Math.max(8, width - 20))}${RESET}`
   return [
-    `${BOLD}${messages.sessionPicker}${RESET}${position}`,
+    `${BOLD}${messages.sessionPicker}${RESET}${query}${position}`,
     '',
     ...rows,
     '',
@@ -2155,16 +2167,7 @@ function questionLines(prompt: QuestionPrompt, width: number): string[] {
 }
 
 function sessionTitle(item: { readonly projections?: { readonly values: unknown } }): string {
-  const values = item.projections?.values
-  if (isRecord(values)) {
-    const title = values.title
-    if (typeof title === 'string' && title.trim() !== '') return title
-  }
-  return messages.unnamedSession
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return sessionTitleText(item) ?? messages.unnamedSession
 }
 
 /** Wrap plain text to a terminal-cell width. */
