@@ -241,6 +241,7 @@ The first version implements:
 - text and PNG/JPEG/WebP/GIF image capture from the system clipboard;
 - a growing composer with plain borders and the status line underneath;
 - `/help`, `/new`, `/resume`, `/model`, `/status`, and `/exit` (alias `/quit`);
+- `/resume [session ID or search term]` opens the Session a full ID, or an ID prefix of at least four characters that names only one Session, points at; other text lists the Sessions whose title, directory, or ID holds every word (title matches first), and when none does, the titles holding each word's letters in order. While the composer holds only a command name, the argument syntax of `/resume`, `/rename`, `/loop`, and `/export` shows dim after it;
 - `/resume` lists each Session as its title over a dim line of when it last changed, its directory, and whether it is the open or a running one, with a blank row between Sessions and the highlight's position when the list scrolls;
 - `/compact` runs the Host's manual compaction while the agent is idle; the status row shows it running, and the transcript reports what it compacted or why it could not;
 - `/rename <name>` to give the current Session a user-owned title, which the Host keeps instead of generating one; it shows in the header and in `/resume`;

@@ -1224,3 +1224,16 @@ describe('session picker', () => {
     expect(sessionAge(new Date(2026, 0, 2).getTime(), now)).toBe('2026-01-02')
   })
 })
+
+describe('composer argument hint', () => {
+  it('draws the hint dim after the typed command and keeps it out of the draft', () => {
+    const view = (input: string, argumentHint?: string) => renderView({
+      rows: 12, columns: 60, state: initialTranscript(), input, cursor: input.length,
+      overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined, argumentHint,
+    })
+    const frame = view('/resume', '[session ID or search term]')
+    expect(stripAnsi(frame.text)).toMatch(/│ ❯ \/resume \[session ID or search term\] +│/u)
+    expect(frame.text).toContain('\u001b[2m[session ID or search term]')
+    expect(stripAnsi(view('/resume ', '[session ID or search term]').text)).toMatch(/│ ❯ \/resume \[session ID/u)
+  })
+})
