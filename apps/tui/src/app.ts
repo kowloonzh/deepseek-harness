@@ -88,6 +88,7 @@ import {
   STATUS_TABS,
   type StatusTab,
   resolveLaunchModel,
+  lookupSessions,
   type LaunchModel,
 } from './ui.ts'
 
@@ -1551,12 +1552,7 @@ export class TuiApp {
       return
     }
     if (name === 'resume') {
-      const items = await this.remote.listSessions()
-      if (items.length === 0) {
-        this.addSystem(messages.noSavedSessions)
-        return
-      }
-      this.overlay = { kind: 'sessions', items, index: 0 }
+      await this.resumeCommand(line.slice(1 + 'resume'.length).trim())
       return
     }
     if (name === 'model') {
@@ -1598,6 +1594,32 @@ export class TuiApp {
       return
     }
     if (name === 'export') await this.exportSession(line.slice(1 + 'export'.length).trim())
+  }
+
+  /**
+   * `/resume`: list every Session, open the one an id names, or list the Sessions a term matches.
+   * @param term - the trimmed text after `/resume`; empty lists every Session.
+   */
+  private async resumeCommand(term: string): Promise<void> {
+    const items = await this.remote.listSessions()
+    if (items.length === 0) {
+      this.addSystem(messages.noSavedSessions)
+      return
+    }
+    if (term === '') {
+      this.overlay = { kind: 'sessions', items, index: 0 }
+      return
+    }
+    const found = lookupSessions(items, term)
+    if (found.kind === 'open') {
+      this.switchSession(found.sessionId, true)
+      return
+    }
+    if (found.items.length === 0) {
+      this.addSystem(messages.noSessionsMatch(term))
+      return
+    }
+    this.overlay = { kind: 'sessions', items: found.items, index: 0, query: term }
   }
 
   /**
@@ -2473,6 +2495,7 @@ export class TuiApp {
       notice: this.notice,
       selection: this.selection,
       placeholder: this.shownSuggestion(),
+      argumentHint: this.overlay === undefined ? commandArgumentHint(this.input) : undefined,
     }, incremental)
     this.lastFrame = frame
     // The resolved position: re-anchored to the row now on top, or back to Latest once the
@@ -3197,6 +3220,28 @@ export function catalogSummary(catalog: ModelCatalog): string {
  */
 export function modelPicker(catalog: ModelCatalog): ModelPicker {
   return { kind: 'models', items: modelChoices(catalog), index: 0, stage: 'model', effortIndex: 0 }
+}
+
+/** Argument syntax of the local commands that take arguments, shown after the typed name. */
+const LOCAL_COMMAND_ARGUMENTS: Partial<Record<(typeof LOCAL_COMMANDS)[number], string>> = {
+  resume: '[session ID or search term]',
+  rename: '<name>',
+  loop: '[interval] <prompt> | stop [n]',
+  export: '[zip|path]',
+}
+
+/**
+ * The argument hint for a draft that is exactly one local command's name, with or without
+ * trailing spaces, so the hint disappears as soon as an argument is typed.
+ * @param input - the composer draft.
+ * @returns the hint, or undefined when the draft is not such a command.
+ */
+export function commandArgumentHint(input: string): string | undefined {
+  const match = /^\/(\S+) *$/u.exec(input)
+  const name = match?.[1]
+  if (name === undefined) return undefined
+  const command = LOCAL_COMMANDS.find(candidate => candidate === name)
+  return command === undefined ? undefined : LOCAL_COMMAND_ARGUMENTS[command]
 }
 
 /** Session picker factory kept outside the command method for tests. */
