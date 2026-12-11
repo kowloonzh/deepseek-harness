@@ -9,7 +9,8 @@ import {
   type WebHost,
 } from './host.ts'
 import { TuiRemoteClient, type RemoteInteractionHandlers } from './remote.ts'
-import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, LOOP_ENTRY, SUGGEST_ENV } from './suggest.ts'
+import { MEMORY_ENV, OWNED_HOST_ENV } from './memory.ts'
+import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, isLoopbackUrl, LOOP_ENTRY, MEMORY_ENTRY, SUGGEST_ENV } from './suggest.ts'
 
 /** Inputs supplied by the CLI launcher and overridable by tests. */
 export interface RunTuiOptions {
@@ -85,13 +86,15 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
     }
     ensureSuggestions(options.env ?? process.env, configured)
     ensureLoopTool(options.env ?? process.env, configured)
+    ensureMemory(options.env ?? process.env, configured)
     // The host starts and connects behind the first frame instead of in front of it.
     const connecting = (async () => {
       host = configured === undefined || configured.trim() === ''
         ? await spawnWebHost({
           entrypoint: options.entrypoint ?? requireEntrypoint(),
           execArgv: options.execArgv ?? process.execArgv,
-          env: options.env ?? process.env,
+          // The Host ends with this TUI; its memory plugin waits longer before background work.
+          env: { ...options.env ?? process.env, [OWNED_HOST_ENV]: '1' },
         })
         : {
           ...normalizeEntryUrl(configured),
@@ -167,7 +170,7 @@ export { TuiError } from './error.ts'
  */
 function ensureSuggestions(env: NodeJS.ProcessEnv, configured: string | undefined): void {
   if (env[SUGGEST_ENV] === 'off') return
-  if (configured !== undefined && configured.trim() !== '' && !isLoopback(configured)) return
+  if (configured !== undefined && configured.trim() !== '' && !isLoopbackUrl(configured)) return
   const plugin = bundledPluginPath()
   if (plugin === undefined) return
   try {
@@ -184,7 +187,7 @@ function ensureSuggestions(env: NodeJS.ProcessEnv, configured: string | undefine
  * @param configured - the DSH_URL in use, if any.
  */
 function ensureLoopTool(env: NodeJS.ProcessEnv, configured: string | undefined): void {
-  if (configured !== undefined && configured.trim() !== '' && !isLoopback(configured)) return
+  if (configured !== undefined && configured.trim() !== '' && !isLoopbackUrl(configured)) return
   const plugin = bundledPluginPath(import.meta.url, LOOP_ENTRY)
   if (plugin === undefined) return
   try {
@@ -195,12 +198,23 @@ function ensureLoopTool(env: NodeJS.ProcessEnv, configured: string | undefined):
   }
 }
 
-function isLoopback(url: string): boolean {
+/**
+ * Keep the Web profile loading the memory plugin, for a Host on this machine. A failure only
+ * costs memory, so it never stops the TUI.
+ * @param env - launcher environment.
+ * @param configured - the DSH_URL in use, if any.
+ */
+function ensureMemory(env: NodeJS.ProcessEnv, configured: string | undefined): void {
+  if (env[MEMORY_ENV] === 'off') return
+  if (configured !== undefined && configured.trim() !== '' && !isLoopbackUrl(configured)) return
+  const plugin = bundledPluginPath(import.meta.url, MEMORY_ENTRY)
+  if (plugin === undefined) return
   try {
-    const { hostname } = new URL(url)
-    return hostname === 'localhost' || hostname === '[::1]' || hostname.startsWith('127.')
-  } catch {
-    return false
+    ensureHostPluginEntry(MEMORY_ENTRY, plugin, undefined, env)
+  } catch (error) {
+    // The profile stays as it was; Sessions then run without memory.
+    void error
   }
 }
+
 export { DSH_PACKAGE, resolveDshEntrypoint, runStandalone } from './standalone.ts'
