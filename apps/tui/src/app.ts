@@ -33,7 +33,8 @@ import {
   type NotificationMethod,
 } from './terminal-signals.ts'
 import { magpieProvider, readMagpieQuota, type QuotaWindow } from './quota.ts'
-import { NEXT_PROMPT_COMMAND, SUGGEST_ENV } from './suggest.ts'
+import { isLoopbackUrl, MEMORY_ENTRY, NEXT_PROMPT_COMMAND, setHostPluginDisabled, SUGGEST_ENV } from './suggest.ts'
+import { MEMORY_COMMAND, parseMemoryArguments, type MemoryStatus } from './memory.ts'
 import { exportTarget } from './export.ts'
 import {
   LOOP_COMMAND,
@@ -96,7 +97,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'retry', 'export', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'memory', 'retry', 'export', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -115,6 +116,7 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   context: 'Show context and token usage',
   queue: 'Manage pending messages',
   loop: 'Repeat a prompt on an interval or at the model\'s pace; /loop lists, /loop stop ends',
+  memory: 'Show memory status; run learns from past sessions now, note adds a note, off/on unloads or loads it',
   retry: 'Continue the latest failed turn',
   export: 'Save this session as Markdown (or `zip` for the raw log) and show where',
   exit: 'Interrupt the running turn and exit the TUI',
@@ -1593,6 +1595,10 @@ export class TuiApp {
       await this.renameSession(line.slice(1 + 'rename'.length).trim())
       return
     }
+    if (name === 'memory') {
+      await this.runMemory(line.slice(1 + 'memory'.length).trim())
+      return
+    }
     if (name === 'export') await this.exportSession(line.slice(1 + 'export'.length).trim())
   }
 
@@ -1641,6 +1647,46 @@ export class TuiApp {
       const accepted = await this.remote.renameSession(sessionId, title)
       if (this.state.sessionId === sessionId) this.state = { ...this.state, title: accepted }
       this.setNotice(localized.renamed(accepted))
+    } catch (error) {
+      this.addError(error)
+    }
+  }
+
+  /**
+   * `/memory`: show the memory plugin's status, start a pass, add a note, or unload or load the
+   * plugin through the Web profile patch.
+   * @param args - text after `/memory`.
+   */
+  private async runMemory(args: string): Promise<void> {
+    if (args === 'off' || args === 'on') {
+      const configured = this.env.DSH_URL?.trim()
+      if (configured !== undefined && configured !== '' && !isLoopbackUrl(configured)) {
+        this.setNotice(messages.memoryRemoteHost)
+        return
+      }
+      const changed = setHostPluginDisabled(MEMORY_ENTRY, args === 'off', undefined, this.env)
+      this.addSystem(changed ? (args === 'off' ? messages.memoryOff : messages.memoryOn) : messages.memoryProfileLocked)
+      return
+    }
+    const request = parseMemoryArguments(args)
+    if (request === undefined) {
+      this.setNotice(messages.memoryUsage)
+      return
+    }
+    const sessionId = this.state.sessionId
+    if (sessionId === undefined) {
+      this.setNotice(messages.memoryNoSession)
+      return
+    }
+    try {
+      const execution = await this.remote.command(sessionId, `/${MEMORY_COMMAND} ${JSON.stringify(request)}`)
+      if (execution === undefined) {
+        this.addSystem(messages.memoryUnavailable)
+        return
+      }
+      if (execution.result.kind !== 'success') throw new Error(execution.result.text)
+      const status = localized.memoryStatus(JSON.parse(execution.result.text ?? '{}') as MemoryStatus)
+      this.addSystem(request.op === 'run' ? localized.memoryRunStarted(status) : request.op === 'note' ? localized.memoryNoted(status) : status)
     } catch (error) {
       this.addError(error)
     }
@@ -2105,7 +2151,7 @@ export class TuiApp {
       const merged = new Map(this.localSlashSuggestions().map(item => [item.name, item]))
       if (commands.status === 'fulfilled') {
         for (const command of commands.value) {
-          if (command.name === NEXT_PROMPT_COMMAND || command.name === LOOP_COMMAND) continue
+          if (command.name === NEXT_PROMPT_COMMAND || command.name === LOOP_COMMAND || command.name === MEMORY_COMMAND) continue
           if (!merged.has(command.name)) {
             merged.set(command.name, {
               name: command.name,
@@ -3227,6 +3273,7 @@ const LOCAL_COMMAND_ARGUMENTS: Partial<Record<(typeof LOCAL_COMMANDS)[number], s
   resume: '[session ID or search term]',
   rename: '<name>',
   loop: '[interval] <prompt> | stop [n]',
+  memory: '[run | note <text> | off | on]',
   export: '[zip|path]',
 }
 
