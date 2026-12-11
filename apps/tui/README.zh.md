@@ -219,6 +219,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - queue/steer 投递、待处理消息管理和 Alt+Up 召回；
 - `/queue`、`/retry` 和 `/context`，分别管理待处理输入、继续失败轮次和查看上下文明细；
 - `/loop [间隔] <提示词>` 在当前会话中重复执行提示词：给出间隔（`5m`、`2h`，或句尾的 `every 10 minutes`）时，它是一个按整分钟向上取整的周期性 Host Schedule 任务，立即运行一次；不给间隔时，由模型通过 `loop_wakeup` 工具在 1 分钟到 1 小时后预约下一次运行，或结束循环。两种循环都在启动 7 天后结束。`/loop` 按启动先后列出会话中所有生效或暂停的定时任务，编号因此始终对应同一个任务，标明 `[loop]` 或 `[schedule]`（模型用 `schedule_create` 创建的任务），间隔按任务实际的定时计算，`/loop stop [n]` 停止其中一个或全部。循环跟随会话：TUI 退出或切换到其他会话时，暂停该会话的循环（仍在进行的自定节奏运行会把下一次运行预约为暂停状态），再次打开该会话时恢复它们，并删除已超过 7 天期限的循环。模型改过标题的循环也在此列；其他定时任务照常运行。TUI 通过其 `loop_wakeup` 插件提供的 `tui-loop` Host 命令完成这些任务写入，该命令以会话自身的身份执行，因此 Schedule 不会为这些写入向会话追加 `[SCHEDULE CHANGE]` 通知；若 Host 仍在运行旧版插件，写入改经 Remote 完成，会话随之会收到这些通知。循环只重复提示词，不重复斜杠命令；
+- `/memory` 显示跨会话记忆：TUI 维护其 Web profile 条目的 `tui-memory` Host 插件在后台读取近 10 天内已空闲的会话（有提供方提供 `deepseek-v4-flash` 时用它），由一个 agent 整合进 `$DSH_HOME/memory/`（`MEMORY.md`、`memory_summary.md`、`skills/`，每次整合留一条 git 记录），并在每个新会话的第一步加入摘要。首次运行会导入 `~/.codex/memories`。`/memory run` 立即执行一轮，`/memory note <文本>` 给下次整合留言，`/memory off` / `/memory on` 在 profile patch 中禁用或启用插件条目；`DSH_TUI_MEMORY=off` 让 TUI 不再写入该条目。同一 `DSH_HOME` 上的多个 Host 通过租约文件共用该目录，TUI 自己启动的 Host 等 10 分钟才开始第一轮。整合会话在记忆目录中工作，不出现在 `/resume` 中；
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
 - 命令和 `@path` 补全；
@@ -268,9 +269,18 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 下一条输入建议：空输入框中灰显模型的猜测，按右箭头或 Tab 填入；TUI 每次启动时幂等地在 Web profile patch 中维护其 Host 插件条目，`DSH_TUI_SUGGEST=off` 可关闭。
 - [x] 标题和对话之间留一个空行。
 - [x] 基于 Host Schedule 的 `/loop`：固定间隔对应一个周期性任务，自定节奏通过 `loop_wakeup` Host 插件实现，TUI 像维护建议插件那样维护它的 Web profile 条目。会话中已有相同提示词的固定间隔循环时，`loop_wakeup` 会拒绝再预约。
+- [x] `/compact` 执行 Host 的手动压缩；`/export` 把会话保存为 Markdown、原始日志 ZIP 或指定文件。
+- [x] `/resume` 接受会话 ID、ID 前缀或搜索词，每个会话显示为标题行加一行详情。
+- [x] Markdown 表格按 codex 的方式排版，表格过窄时改为每行一条记录。
+- [x] 回看对话记录时显示可点击的 `↓ Back to bottom` 控件。
+- [x] `--model` 和 `--effort` 在命令行选择模型和推理强度。
+- [x] 作为独立 npm 包 `@kowloonzh/dsh-tui` 发布；CI 跟进上游新版本并自动打 tag。
+- [x] TUI 离开会话时暂停其循环、再次打开时恢复，`/loop` 的编号保持稳定。
+- [x] 通过 `tui-memory` Host 插件提供跨会话记忆：后台提取并由 agent 整合进 `$DSH_HOME/memory/`，新会话带上摘要，导入 codex 记忆，并提供 `/memory`。
 - [ ] Web 前端仍会显示 TUI 已隐藏的 `tui-next-prompt` 命令记录（不在 `apps/tui` 范围内）。
 - [ ] 把建议插件移到 bundle 中的独立包，改用 Remote 服务或 projection 而不是 Host 命令。
 - [ ] `loop_wakeup` 注册在 Host 根上，同一 Host 上的 Web 会话也能看到它；自定节奏的循环没有 7 天上限；Host 通过远程 `DSH_URL` 提供时不会写入插件条目，只能使用固定间隔的循环。
+- [ ] 记忆：插件每个 `DSH_HOME` 只维护一个目录，不按项目区分；整合会话留在会话存储中；整合 agent 使用默认 preset 的工具，沿用 Host 自身的 sandbox 与审批设置，而不是只授权写记忆目录；Host 通过远程 `DSH_URL` 提供时不写入插件条目。
 
 ## Herdr
 
