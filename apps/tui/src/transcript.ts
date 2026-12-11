@@ -13,6 +13,7 @@ import type {
 import { promptOfRunText, scheduledPrompts } from './loop.ts'
 import { NEXT_PROMPT_COMMAND } from './suggest.ts'
 import { LOOP_COMMAND } from './loop.ts'
+import { MEMORY_COMMAND } from './memory.ts'
 
 /** Leads a transcript line that a Host schedule delivered, such as a `/loop` run. */
 export const SCHEDULED_MARK = '⏰'
@@ -599,7 +600,7 @@ function boundaryAfter(
 }
 
 /** Command names whose runs the TUI makes for itself. */
-const INTERNAL_COMMANDS: ReadonlySet<string> = new Set([NEXT_PROMPT_COMMAND, LOOP_COMMAND])
+const INTERNAL_COMMANDS: ReadonlySet<string> = new Set([NEXT_PROMPT_COMMAND, LOOP_COMMAND, MEMORY_COMMAND])
 const HIDDEN_COMMANDS_KEPT = 16
 
 /** Remember the id of an internal command run, so its `command/done` can be left out. */

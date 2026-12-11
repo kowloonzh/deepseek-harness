@@ -13,9 +13,6 @@
   ],
   "references": [
     {
-      "path": "../../vendor/cordis"
-    },
-    {
       "path": "../../packages/api/gateway/tsconfig.client.json"
     },
     {
@@ -31,6 +28,12 @@
       "path": "../../packages/core/agent"
     },
     {
+      "path": "../../packages/core/agent-default-model"
+    },
+    {
+      "path": "../../packages/core/session"
+    },
+    {
       "path": "../../packages/core/tools"
     },
     {
@@ -43,7 +46,16 @@
       "path": "../../packages/llm/llm"
     },
     {
+      "path": "../../packages/preset/agent-preset-registry"
+    },
+    {
       "path": "../../packages/schedule/schedule"
+    },
+    {
+      "path": "../../packages/session-query/session-query"
+    },
+    {
+      "path": "../../packages/session/session-projection-cache"
     },
     {
       "path": "../../packages/subagent/subagent"
@@ -56,6 +68,9 @@
     },
     {
       "path": "../../packages/util/crypto"
+    },
+    {
+      "path": "../../vendor/cordis"
     }
   ]
 }
