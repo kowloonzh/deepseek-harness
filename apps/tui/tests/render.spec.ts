@@ -91,6 +91,24 @@ describe('terminal rendering', () => {
     expect(rows.findIndex(row => row.startsWith('• done'))).toBeGreaterThan(separator)
   })
 
+  it('hangs no empty row under a call that has printed nothing', () => {
+    const state = initialTranscript()
+    state.running = true
+    const call = { id: 't', kind: 'tool', title: 'job_output', text: '', toolArguments: '{"job_id":"bash-1","wait":true}', toolStatus: 'running' } as const
+    state.items = [{ id: 'u', kind: 'user', text: 'go' }, call]
+    const options = { rows: 20, columns: 60, input: '', cursor: 0, overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined } as const
+    const rowsOf = (): string[] => stripAnsi(renderView({ ...options, state }).text).split('\n')
+    const running = rowsOf()
+    const title = running.findIndex(row => row.startsWith('• Calling job_output'))
+    expect(title).toBeGreaterThanOrEqual(0)
+    expect(running.some(row => row.trim() === '└')).toBe(false)
+    state.items = [state.items[0] ?? call, { ...call, toolStatus: 'ok', toolOutput: '\n\n  done\n' }]
+    const finished = rowsOf()
+    expect(finished[finished.findIndex(row => row.startsWith('• Called job_output')) + 1]).toBe('  └   done')
+    state.items = [state.items[0] ?? call, { ...call, toolStatus: 'ok', toolOutput: '\n' }]
+    expect(rowsOf().some(row => row === '  └ (no output)')).toBe(true)
+  })
+
   it('wraps CJK text by terminal cells', () => {
     expect(wrapText('中文abc', 5)).toEqual(['中文a', 'bc'])
   })
