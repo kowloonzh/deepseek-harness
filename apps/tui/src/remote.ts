@@ -40,6 +40,7 @@ import * as Registry from '@deepseek-ai/dsh-typert-registry/client'
 import * as Gateway from '@deepseek-ai/dsh-api-gateway/client'
 import * as Remotes from '@deepseek-ai/dsh-api-remotes/client'
 import { safeUrl, TuiError } from './error.ts'
+import { defaultMemoryRoot } from './memory.ts'
 import type { WebHost } from './host.ts'
 import type { ApprovalUiRequest, QuestionUiRequest } from './ui.ts'
 
@@ -203,9 +204,13 @@ export class TuiRemoteClient {
     return new Uint8Array(await response.arrayBuffer())
   }
 
-  /** List durable Sessions without resuming an Agent. */
+  /**
+   * List durable Sessions without resuming an Agent, leaving out the memory plugin's
+   * consolidation Sessions (those working in the default memory folder).
+   */
   async listSessions(): Promise<readonly SessionSummary[]> {
-    return unwrap(await this.context.remote.session.list({}), 'session list').items
+    const memory = defaultMemoryRoot()
+    return unwrap(await this.context.remote.session.list({}), 'session list').items.filter(item => item.cwd !== memory)
   }
 
   /** Create or reuse a blank Session for the current directory. */
