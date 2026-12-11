@@ -1,6 +1,6 @@
 /**
- * Wiring for the TUI's Host plugins: the composer's next-prompt suggestion command and the
- * `/loop` wakeup tool, each loaded by one entry in the Web profile patch.
+ * Wiring for the TUI's Host plugins: the composer's next-prompt suggestion command, the `/loop`
+ * wakeup tool, and memory, each loaded by one entry in the Web profile patch.
  *
  * The TUI writes the entry at each launch. The profile reloads its patch live, so a Host that is
  * already running picks up the plugin, and one started later loads it with the profile. Writing is
@@ -48,8 +48,32 @@ export const LOOP_ENTRY: HostPluginEntry = {
   end: '# <<< dsh tui: /loop wakeup tool',
 }
 
+/** The plugin serving memory and `/memory`. */
+export const MEMORY_ENTRY: HostPluginEntry = {
+  id: 'tui-memory',
+  file: 'memory.js',
+  begin: '# >>> dsh tui: memory (kept current by dsh tui; DSH_TUI_MEMORY=off stops it)',
+  end: '# <<< dsh tui: memory',
+}
+
 /** What ensuring the entry did. */
 export type EnsureOutcome = 'unchanged' | 'added' | 'updated' | 'skipped'
+
+/**
+ * Whether a Host URL points at this machine, whose Web profile the TUI may edit.
+ * @param url - the Host URL.
+ * @returns whether its host name is a loopback name.
+ */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const { hostname } = new URL(url)
+    return hostname === 'localhost' || hostname === '[::1]' || hostname.startsWith('127.')
+  } catch (error) {
+    // Not a URL: not one this TUI can reach locally either.
+    void error
+    return false
+  }
+}
 
 /**
  * A built Host plugin beside this module, such as `lib/host/next-prompt.js` next to the bundle.
@@ -129,6 +153,62 @@ export function withEntry(
   if (span === 1 && body[at] === nameLine) return { outcome: 'unchanged' }
   const next = [...lines.slice(0, begin + 1 + at), nameLine, ...lines.slice(begin + 1 + at + span)].join('\n')
   return { text: next, outcome: 'updated' }
+}
+
+/**
+ * The patch text with the plugin's entry disabled or enabled through its `disabled:` line.
+ * @param text - the patch as it stands.
+ * @param entry - the plugin.
+ * @param disabled - whether the entry should be disabled.
+ * @returns the new text, or undefined when the block is missing or was edited by hand.
+ */
+export function withEntryDisabled(text: string, entry: HostPluginEntry, disabled: boolean): string | undefined {
+  const lines = text.split('\n')
+  const begin = lines.indexOf(entry.begin)
+  const end = lines.indexOf(entry.end)
+  if (begin < 0 || end < begin) return undefined
+  const body = lines.slice(begin + 1, end)
+  const id = body.findIndex(line => line.trim() === `- id: ${entry.id}`)
+  const nameLine = body.find(line => /^\s+name:/u.test(line))
+  if (id < 0 || nameLine === undefined) return undefined
+  const indent = /^\s*/u.exec(nameLine)?.[0] ?? ''
+  const kept = body.filter(line => !/^\s+disabled:/u.test(line))
+  const next = disabled ? [...kept.slice(0, id + 1), `${indent}disabled: true`, ...kept.slice(id + 1)] : kept
+  return [...lines.slice(0, begin + 1), ...next, ...lines.slice(end)].join('\n')
+}
+
+/**
+ * Disable or enable a plugin's entry in the Web profile patch; the live patch reload unloads or
+ * loads the plugin in a running Host.
+ * @param entry - the plugin.
+ * @param disabled - whether the entry should be disabled.
+ * @param patchPath - the profile patch; defaults to the Web profile's under `env`.
+ * @param env - environment holding an optional `DSH_HOME`.
+ * @returns whether the patch now says so; false when the block is missing or was edited by hand.
+ */
+export function setHostPluginDisabled(
+  entry: HostPluginEntry,
+  disabled: boolean,
+  patchPath?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  patchPath ??= webProfilePatchPath(env)
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+    const before = readText(patchPath)
+    if (before === undefined) return false
+    const text = withEntryDisabled(before, entry, disabled)
+    if (text === undefined) return false
+    if (text === before) return true
+    const temporary = `${patchPath}.${String(process.pid)}.tui-tmp`
+    writeFileSync(temporary, text, { mode: statSync(patchPath).mode & 0o777 })
+    if (readText(patchPath) !== before) {
+      unlinkSync(temporary)
+      continue
+    }
+    renameSync(temporary, patchPath)
+    return true
+  }
+  return false
 }
 
 /**
