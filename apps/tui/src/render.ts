@@ -1370,7 +1370,9 @@ function hang(rows: readonly string[]): string[] {
  * @returns styled rows.
  */
 function outputRows(text: string, expanded: boolean, width: number, style = DIM): string[] {
-  const rows = wrapText(text.replace(/\s+$/u, ''), Math.max(1, width))
+  const trimmed = text.replace(/^(?:[^\S\n]*\n)+/u, '').replace(/\s+$/u, '')
+  if (trimmed === '') return []
+  const rows = wrapText(trimmed, Math.max(1, width))
   if (expanded || rows.length <= TOOL_PREVIEW_ROWS) return rows.map(row => `${style}${row}${RESET}`)
   const keep = Math.floor((TOOL_PREVIEW_ROWS - 1) / 2)
   return [
@@ -1475,14 +1477,24 @@ function toolCard(item: TranscriptItem, name: string, expanded: boolean, width: 
     const chars: StyledChar[] = Array.from(sanitize(detail), char => ({ char, style: DIM }))
     const detailRows = detail === '' ? [] : wrapStyled(chars, Math.max(1, width - 2), Math.max(1, width - lead))
     const head = detailRows.length === 0 ? [title] : [`${title} ${detailRows[0] ?? ''}`, ...detailRows.slice(1).map(row => `  ${row}`)]
-    return [...head, ...hang(failure.length > 0 ? failure : outputRows(output, expanded, inner))]
+    return [...head, ...hang(failure.length > 0 ? failure : callOutputRows(output, status, expanded, inner))]
   }
   const preview = failure.length > 0
     ? failure
     : expanded || !['web_search', 'web_fetch', 'skill'].includes(name)
-      ? outputRows(output, expanded, inner)
+      ? callOutputRows(output, status, expanded, inner)
       : []
   return [...cardTitle(cardBullet(status, DIM), verb, subject, width), ...hang(preview)]
+}
+
+/**
+ * A finished call's output preview, `(no output)` when it printed nothing; a running call with
+ * no output yet hangs no rows, so its card is the title alone until output arrives.
+ */
+function callOutputRows(output: string, status: ToolStatus, expanded: boolean, width: number): string[] {
+  const rows = outputRows(output, expanded, width)
+  if (rows.length > 0 || status === 'running') return rows
+  return [`${DIM}(no output)${RESET}`]
 }
 
 function callTitle(item: TranscriptItem, name: string, status: ToolStatus): [string, string] {
