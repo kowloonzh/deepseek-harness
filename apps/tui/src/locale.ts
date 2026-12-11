@@ -1,5 +1,7 @@
 /** Locale-owned terminal copy for the first TUI surface. */
 
+import type { MemoryPassReport, MemoryStatus } from './memory.ts'
+
 export const messages = {
   appTitle: 'DeepSeek Harness',
   starting: 'Starting session...',
@@ -19,6 +21,8 @@ export const messages = {
     '/queue            manage pending messages',
     '/loop [interval] <prompt>  repeat a prompt every interval (5m, 2h, ... or "every 10 minutes"),',
     '                  or at the model\'s own pace without one; /loop lists, /loop stop [n] ends',
+    '/memory [run|note <text>|off|on]  show memory status; run learns from past sessions now;',
+    '                  note adds a note for the next consolidation; off/on unloads or loads the plugin',
     '/retry            continue the latest failed turn',
     '/export [zip|path] save this session as Markdown (zip: raw log) and print the file',
     '/status           show session status, conversation stats, and context in tabs',
@@ -99,6 +103,13 @@ export const messages = {
   exporting: 'Exporting the session...',
   exportNoSession: 'No session is open to export',
   renameNoSession: 'No session is open to rename',
+  memoryUsage: 'Usage: /memory [run | note <text> | off | on]',
+  memoryNoSession: 'No session is open; /memory talks to the Host through the current session',
+  memoryUnavailable: 'This Host has no memory plugin. Run /memory on, or restart the Host (dsh-host restart) if it predates the plugin.',
+  memoryRemoteHost: '/memory off and on edit the local Web profile, but this TUI is connected to a remote Host',
+  memoryOff: 'Memory plugin unloaded: new sessions get no memory and nothing is learned. /memory on loads it again.',
+  memoryOn: 'Memory plugin loads again. It learns from past sessions in the background; /memory shows its status.',
+  memoryProfileLocked: 'The memory entry in the Web profile patch was edited by hand; change it there',
   loopStoppedSteer: 'The user stopped /loop. Do not call loop_wakeup again; finish this run without booking another.',
   reconnecting: 'Host connection lost; reconnecting (a restarted host is picked up from its new URL)...',
   reconnectingSameUrl: 'Host connection lost; reconnecting...',
@@ -161,6 +172,21 @@ export const localized = {
   exported: (path: string, format: 'markdown' | 'zip'): string =>
     `Exported the session ${format === 'zip' ? 'log (ZIP)' : 'as Markdown'} to:\n${path}`,
   renamed: (title: string): string => `Session renamed: ${title}`,
+  memoryRunStarted: (status: string): string => `Memory pass started in the background.\n${status}`,
+  memoryNoted: (status: string): string => `Noted; the next consolidation takes it in.\n${status}`,
+  memoryStatus: (status: MemoryStatus): string => {
+    const pass = (report: MemoryPassReport | undefined): string =>
+      report === undefined ? 'not yet' : `${new Date(report.at).toLocaleString()} · ${report.outcome} · ${report.detail}`
+    return [
+      `Memory: ${status.root}`,
+      `New sessions: ${status.hasSummary ? 'get memory_summary.md' : 'get nothing yet (no memory_summary.md)'}`,
+      `Sessions extracted: ${String(status.extracted)} · in memory: ${String(status.selected)} · waiting for retry: ${String(status.failing)}`,
+      `Notes not yet taken in: ${String(status.pendingNotes)}`,
+      `Running now: ${status.running ? 'yes' : 'no'}`,
+      `Last extraction (this Host): ${pass(status.extraction)}`,
+      `Last consolidation: ${pass(status.consolidation)}`,
+    ].join('\n')
+  },
   renameUsage: (current: string): string => `Usage: /rename <name>\nCurrent name: ${current}`,
   resumeSession: (sessionId: string, command = 'dsh tui'): string => `\nResume this session with:\n${command} --resume ${sessionId}\n`,
   shellRunning: (command: string): string => `running !${command}`,

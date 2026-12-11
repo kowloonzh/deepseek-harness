@@ -28,6 +28,7 @@
     "lib/index.js",
     "lib/host/next-prompt.js",
     "lib/host/loop.js",
+    "lib/host/memory.js",
     "overlays",
     "LICENSE",
     "README.md"
