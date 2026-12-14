@@ -87,6 +87,16 @@ timeout, a signal, and a non-zero exit are each named in the result block. A `!`
 line cannot carry composer images, and `!` alone or `!=`/`!==` stays an ordinary
 draft.
 
+### Delegating to other agents
+
+`/agy <task>`, `/codex <task>`, and `/claude <task>` hand a subtask to that coding agent. The TUI sends the Session's model an instruction to write a self-contained prompt for the agent and run it with `bin/dsh-delegate.sh` through its shell tool, in the background; the model ends its turn once the job starts, so the Session takes other messages while the agent runs. When the job finishes, its completion notice (tool-jobs `completionDelivery: wakeup`, the default) opens a new turn that brings the agent's final report into the Session, and the model checks it against the actual changes before answering.
+
+```text
+/codex add unit tests for parseInterval in apps/tui/src/loop.ts
+```
+
+Inside a Herdr pane the agent runs in a new tab of the same workspace, opened without taking focus, so the run is visible without squeezing the TUI's pane, and the tab closes when the agent exits; outside Herdr, or when the tab cannot be opened, it runs headless. Either way the agent runs in print mode (`agy -p`, `claude -p`, `codex exec`) with permission prompts skipped, because nobody answers them; `DSH_DELEGATE_AGY_ARGS`, `DSH_DELEGATE_CLAUDE_ARGS`, and `DSH_DELEGATE_CODEX_ARGS` in the Host's environment replace those default arguments. A run stops after one hour unless the model passes `--timeout`, and each run keeps `prompt.md`, `result.md`, and `run.log` under `$XDG_STATE_HOME/dsh-delegate/` (default `~/.local/state/dsh-delegate/`). The commands need the agent on the Host's `PATH`; they are hidden when `DSH_URL` names a Host on another machine, because the Host's shell runs the script. The agent works in the TUI's working directory, so the model should not edit the same files while it runs.
+
 ## Working in a fork
 
 This branch lives in a fork of `deepseek-ai/deepseek-harness`. Name the fork
@@ -251,6 +261,7 @@ The first version implements:
 - `/memory` shows the cross-Session memory: the `tui-memory` Host plugin, whose Web profile entry the TUI keeps current, reads idle Sessions of the last 10 days in the background (with `deepseek-v4-flash` when a provider serves it), consolidates them with an agent into `$DSH_HOME/memory/` (`MEMORY.md`, `memory_summary.md`, `skills/`, a git history of each consolidation), and adds the summary to the first step of each new Session. The first run imports `~/.codex/memories`. `/memory run` starts a pass now, `/memory note <text>` leaves a note for the next consolidation, and `/memory off` / `/memory on` disable or enable the plugin entry in the profile patch; `DSH_TUI_MEMORY=off` stops the TUI from writing the entry. Several Hosts on one `DSH_HOME` share the folder through lease files, and a Host the TUI started waits 10 minutes before its first pass. Consolidation Sessions work in the memory folder and stay out of `/resume`;
 - `/status` as a tabbed panel (←/→ or Tab switch, Esc closes): Status for the Session's identity and settings, Stats for whole-Session conversation figures, and Context for the context-window breakdown, which `/context` opens directly;
 - `/export` to save the Session as Markdown under `$DSH_HOME/exports/` and print the file path (`/export zip` for the raw log ZIP with subagents and attachments, `/export <path>` to choose the file);
+- `/agy`, `/codex`, and `/claude <task>` to have the model delegate a subtask to that coding agent and check its report, described under Delegating to other agents;
 - command and `@path` completion;
 - tool approvals and `ask_user_question` for the Session on screen; a prompt raised by another Session goes on to the Host's next answerer. A question is laid out as in Claude Code: a chip per question, numbered options with their descriptions beneath, and a closing `Type something.` row. Enter picks the highlighted row, `1`-`9` pick a row directly, Space toggles a multi-select option, and Esc while typing goes back to the options;
 - grouped tool runs showing counts, names, and running/failed status, with each tool's arguments and output under Ctrl+O;
