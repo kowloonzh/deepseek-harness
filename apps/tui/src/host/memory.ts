@@ -386,7 +386,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
   const lastPromptAt = (header: SessionHeader): number | undefined => {
     const live = ctx.sessions.get(header.id)
     if (live !== undefined) return ctx.sessionQuery.getListMetadata(live).lastPromptAt ?? undefined
-    const cached = ctx.get('sessionProjectionCache')?.cachedSnapshot(header, ['sessionListMetadata'])
+    const cached = ctx.get('sessionProjections')?.getProjectionsFromCache(header, ['sessionListMetadata'])
     return cached?.values.sessionListMetadata?.lastPromptAt ?? undefined
   }
 
