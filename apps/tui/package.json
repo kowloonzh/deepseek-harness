@@ -22,6 +22,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "bin/dsh-delegate.sh",
     "lib/index.js",
     "lib/host/*.js",
     "lib/types/**/*.d.ts",

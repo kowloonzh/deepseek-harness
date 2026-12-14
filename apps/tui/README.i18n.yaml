@@ -11,6 +11,9 @@
 /deepseek-ai-dsh-tui-app/usage/shell-lines:
   en: 46dbbaaca6a28cfb
   zh: 20136b8d5d379f01
+/deepseek-ai-dsh-tui-app/usage/delegating-to-other-agents:
+  en: 2512f197a4fb69b0
+  zh: 716511aad4279a46
 /deepseek-ai-dsh-tui-app/working-in-a-fork:
   en: 15d8a17c053868bb
   zh: 208e615a54165c03
@@ -27,8 +30,8 @@
   en: 4e78b615eb711f46
   zh: e5f4278f8aa420a8
 /deepseek-ai-dsh-tui-app/scope:
-  en: 785cabf401403512
-  zh: 627fae5095416aaa
+  en: ebe6bed6217dc61c
+  zh: d5df0c9012884244
 /deepseek-ai-dsh-tui-app/work-items:
   en: 36a051c2e318597a
   zh: 2f7a6553d0a4cbea
