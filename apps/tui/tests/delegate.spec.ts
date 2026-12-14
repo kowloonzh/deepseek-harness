@@ -1,0 +1,135 @@
+/** `/agy`, `/codex`, `/claude` instructions and the shipped delegation script. */
+
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  delegateHerdr,
+  delegatePrompt,
+  delegateScriptPath,
+  isDelegateAgent,
+  shellQuote,
+} from '../src/delegate.ts'
+import { commandArgumentHint, terminalCommandName } from '../src/app.ts'
+
+const HERDR_ENV = {
+  HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p1',
+  HERDR_BIN_PATH: '/fixture/herdr', HERDR_SOCKET_PATH: '/fixture/herdr.sock',
+}
+
+describe('delegation commands', () => {
+  it('are terminal commands that take a task', () => {
+    for (const agent of ['agy', 'codex', 'claude']) {
+      expect(isDelegateAgent(agent)).toBe(true)
+      expect(terminalCommandName(`/${agent} fix the build`)).toBe(agent)
+      expect(commandArgumentHint(`/${agent} `)).toBe('<task>')
+    }
+    expect(isDelegateAgent('claude-api')).toBe(false)
+    expect(terminalCommandName('/claude-api')).toBeUndefined()
+  })
+
+  it('read the Herdr pane only when Herdr identifies it fully', () => {
+    expect(delegateHerdr(HERDR_ENV)).toEqual({ pane: 'w1:p1', bin: '/fixture/herdr', socket: '/fixture/herdr.sock' })
+    expect(delegateHerdr({ ...HERDR_ENV, HERDR_ENV: '0' })).toBeUndefined()
+    expect(delegateHerdr({ ...HERDR_ENV, HERDR_PANE_ID: '' })).toBeUndefined()
+  })
+
+  it('quote shell words with single quotes', () => {
+    expect(shellQuote("/tmp/it's here")).toBe('\'/tmp/it\'\\\'\'s here\'')
+    expect(execFileSync('sh', ['-c', `printf %s ${shellQuote("a'b $c")}`], { encoding: 'utf8' })).toBe("a'b $c")
+  })
+
+  it('tell the model to write the prompt and run the script, with the Herdr pane when present', () => {
+    const base = { agent: 'codex', task: 'add a unit test for parse()', script: '/pkg/bin/dsh-delegate.sh', cwd: '/work/repo' } as const
+    const headless = delegatePrompt({ ...base, herdr: undefined })
+    expect(headless).toContain('add a unit test for parse()')
+    expect(headless).toContain('bash \'/pkg/bin/dsh-delegate.sh\' --agent codex --cwd \'/work/repo\' <<\'DSH_DELEGATE_PROMPT\'')
+    expect(headless).toContain('It runs the agent headless.')
+    // The turn ends after starting the job, so the Session takes other messages while the agent runs.
+    expect(headless).toContain('Do not wait for it')
+    expect(headless).toContain('completion notice opens a new turn')
+    expect(headless).not.toContain('--herdr-pane')
+    const visible = delegatePrompt({ ...base, herdr: { pane: 'w1:p1', bin: '/fixture/herdr', socket: '/fixture/herdr.sock' } })
+    expect(visible).toContain('--herdr-pane \'w1:p1\' --herdr-bin \'/fixture/herdr\' --herdr-socket \'/fixture/herdr.sock\' <<\'DSH_DELEGATE_PROMPT\'')
+    expect(visible).toContain('new Herdr tab')
+    // The heredoc terminator must start its own line to end the prompt.
+    expect(visible.split('\n')).toContain('DSH_DELEGATE_PROMPT')
+  })
+
+  it('find the script from both src/ and lib/', () => {
+    const script = delegateScriptPath()
+    expect(script).toMatch(/[/\\]bin[/\\]dsh-delegate\.sh$/u)
+    const root = join(script ?? '', '..', '..')
+    expect(delegateScriptPath(pathToFileURL(join(root, 'lib', 'index.js')).href)).toBe(script)
+    expect(delegateScriptPath('http://example.invalid/index.js')).toBeUndefined()
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('dsh-delegate.sh', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  function fixture(agentBody: string): { readonly env: NodeJS.ProcessEnv; readonly work: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-delegate-'))
+    dirs.push(dir)
+    const bin = join(dir, 'bin')
+    const work = join(dir, 'work')
+    mkdirSync(bin)
+    mkdirSync(work)
+    for (const agent of ['claude', 'agy', 'codex']) {
+      writeFileSync(join(bin, agent), `#!/usr/bin/env bash\n${agentBody}\n`)
+      chmodSync(join(bin, agent), 0o755)
+    }
+    return { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_STATE_HOME: join(dir, 'state') }, work }
+  }
+
+  function run(env: NodeJS.ProcessEnv, args: readonly string[], input: string) {
+    return spawnSync('bash', [delegateScriptPath() ?? '', ...args], { env, input, encoding: 'utf8' })
+  }
+
+  it('runs a print-mode agent headless and prints its report and run directory', () => {
+    const { env, work } = fixture('printf "args:%s|cwd:%s\\n" "$*" "$PWD"')
+    const result = run(env, ['--agent', 'claude', '--cwd', work], 'do the thing')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(`args:-p do the thing --dangerously-skip-permissions|cwd:${work}`)
+    const dir = /run directory: (\S+)/u.exec(result.stdout)?.[1] ?? ''
+    expect(readFileSync(join(dir, 'prompt.md'), 'utf8')).toBe('do the thing')
+    expect(readFileSync(join(dir, 'exit-code'), 'utf8').trim()).toBe('0')
+  })
+
+  it('reads the final codex message from its output file and honors argument overrides', () => {
+    const { env, work } = fixture([
+      'out=""; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done',
+      'cat >/dev/null; printf "progress\\n" >&2; printf "final report\\n" >"$out"',
+    ].join('\n'))
+    const result = run({ ...env, DSH_DELEGATE_CODEX_ARGS: '--full-auto' }, ['--agent', 'codex', '--cwd', work], 'task')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('final report')
+  })
+
+  it('passes the agent failure through with the log tail', () => {
+    const { env, work } = fixture('echo "boom" >&2; exit 3')
+    const result = run(env, ['--agent', 'agy', '--cwd', work], 'task')
+    expect(result.status).toBe(3)
+    expect(result.stdout).toContain('agy report (exit 3)')
+    expect(result.stdout).toContain('boom')
+  })
+
+  it('stops the agent at the timeout', () => {
+    const { env, work } = fixture('sleep 30')
+    const result = run(env, ['--agent', 'claude', '--cwd', work, '--timeout', '1'], 'task')
+    expect(result.status).toBe(124)
+    expect(result.stderr).toContain('timed out after 1s')
+  }, 20_000)
+
+  it('rejects unknown agents and empty prompts', () => {
+    const { env, work } = fixture('exit 0')
+    expect(run(env, ['--agent', 'gemini'], 'task').status).toBe(2)
+    expect(run(env, ['--agent', 'claude', '--cwd', work], '  \n').status).toBe(2)
+  })
+})

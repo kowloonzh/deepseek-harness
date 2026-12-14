@@ -164,7 +164,7 @@ function main(): void {
   // One tarball per run, so nothing older is mistaken for this build.
   if (existsSync(out)) for (const name of readdirSync(out)) if (name.endsWith('.tgz')) rmSync(join(out, name))
   mkdirSync(stage, { recursive: true })
-  for (const path of ['bin/dsh-tui.js', ...BUNDLES, 'overlays']) {
+  for (const path of ['bin/dsh-tui.js', 'bin/dsh-delegate.sh', ...BUNDLES, 'overlays']) {
     cpSync(join(TUI, path), join(stage, path), { recursive: true })
   }
   cpSync(join(TUI, 'standalone/README.md'), join(stage, 'README.md'))
