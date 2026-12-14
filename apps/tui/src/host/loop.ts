@@ -132,7 +132,7 @@ async function runLoopRequest(api: LoopScheduleApi, sessionId: SessionId, reques
 function registerWakeup(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: LOOP_WAKEUP_TOOL,
-    environment: 'independent',
+    host: 'independent',
     description: DESCRIPTION,
     parameters: {
       prompt: { type: 'string', required: true, description: 'The loop prompt, exactly as this run received it, without the /loop note.' },
