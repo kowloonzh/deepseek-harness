@@ -71,6 +71,16 @@ Session 建立前 TUI 先画一帧启动画面（`DeepSeek Harness` 和
 被信号终止和非零退出码都会在结果块中写明。`!` 行不能携带输入框图片，单独的 `!`
 以及 `!=`、`!==` 仍按普通输入处理。
 
+### 委派给其他 agent
+
+`/agy <task>`、`/codex <task>` 和 `/claude <task>` 把一个子任务交给对应的编码 agent。TUI 给 Session 的模型发一条指令：为该 agent 写一份自包含的提示词，并通过 shell 工具在后台用 `bin/dsh-delegate.sh` 运行；job 启动后模型即结束本轮，agent 运行期间 Session 可以继续处理其他消息。job 结束时，完成通知（tool-jobs 默认的 `completionDelivery: wakeup`）会开启新的一轮，把 agent 的最终报告带回 Session，模型对照实际改动核对后再回复。
+
+```text
+/codex add unit tests for parseInterval in apps/tui/src/loop.ts
+```
+
+在 Herdr pane 中，agent 运行在同一 workspace 的新 tab 里，打开时不抢焦点，过程可见且不挤占 TUI 的 pane，agent 退出后 tab 自动关闭；不在 Herdr 中或无法打开 tab 时以无头方式运行。两种方式都用打印模式（`agy -p`、`claude -p`、`codex exec`）并跳过权限确认，因为没有人应答；Host 环境中的 `DSH_DELEGATE_AGY_ARGS`、`DSH_DELEGATE_CLAUDE_ARGS` 和 `DSH_DELEGATE_CODEX_ARGS` 会替换这些默认参数。除非模型传入 `--timeout`，一次运行在一小时后停止；每次运行在 `$XDG_STATE_HOME/dsh-delegate/`（默认 `~/.local/state/dsh-delegate/`）下保留 `prompt.md`、`result.md` 和 `run.log`。这些命令要求 agent 在 Host 的 `PATH` 中；`DSH_URL` 指向其他机器上的 Host 时它们会隐藏，因为脚本由 Host 的 shell 运行。agent 在 TUI 的工作目录中工作，运行期间模型不应修改相同的文件。
+
 ## 在 fork 中工作
 
 本分支位于 `deepseek-ai/deepseek-harness` 的 fork 中。把 fork 命名为 `origin`，
@@ -222,6 +232,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - `/memory` 显示跨会话记忆：TUI 维护其 Web profile 条目的 `tui-memory` Host 插件在后台读取近 10 天内已空闲的会话（有提供方提供 `deepseek-v4-flash` 时用它），由一个 agent 整合进 `$DSH_HOME/memory/`（`MEMORY.md`、`memory_summary.md`、`skills/`，每次整合留一条 git 记录），并在每个新会话的第一步加入摘要。首次运行会导入 `~/.codex/memories`。`/memory run` 立即执行一轮，`/memory note <文本>` 给下次整合留言，`/memory off` / `/memory on` 在 profile patch 中禁用或启用插件条目；`DSH_TUI_MEMORY=off` 让 TUI 不再写入该条目。同一 `DSH_HOME` 上的多个 Host 通过租约文件共用该目录，TUI 自己启动的 Host 等 10 分钟才开始第一轮。整合会话在记忆目录中工作，不出现在 `/resume` 中；
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
+- `/agy`、`/codex`、`/claude <task>` 让模型把子任务委派给对应的编码 agent 并核对其报告，详见“委派给其他 agent”；
 - 命令和 `@path` 补全；
 - 当前显示会话的工具审批和 `ask_user_question`；其他会话发起的请求交给 Host 的下一个回答方。问题的布局参考 Claude Code：每个问题一个标签，选项带编号，说明显示在选项下方，最后一行是 `Type something.`。Enter 选中高亮行，`1`-`9` 直接选择对应行，Space 切换多选项，输入文本时按 Esc 回到选项列表；
 - 连续工具调用分组显示数量、名称和 running/failed 状态，Ctrl+O 展开每个工具的完整参数与输出；
