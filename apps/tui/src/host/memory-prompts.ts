@@ -9,6 +9,7 @@
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import { DIFF_FILE } from './memory-store.ts'
+import type { HandbookBlock } from './memory-store.ts'
 
 /** The parts of a Session log event extraction reads. */
 export interface TranscriptEvent {
@@ -174,9 +175,10 @@ export function parseExtractionOutput(text: string): ExtractionOutput | undefine
  * @param root - the memory folder.
  * @param mode - `init` when there is no summary yet, `incremental` otherwise.
  * @param summaryBytes - the size bound of `memory_summary.md`.
+ * @param memoryBytes - the size bound of `MEMORY.md`.
  * @returns the task text.
  */
-export function consolidationTask(root: string, mode: 'init' | 'incremental', summaryBytes: number): string {
+export function consolidationTask(root: string, mode: 'init' | 'incremental', summaryBytes: number, memoryBytes: number): string {
   return `You are the consolidation step of an agent memory system. Your working directory is the memory folder ${root}. Turn its inputs into the memory that future sessions of this user read. Work only inside this folder: read and edit files here, and do not touch anything outside it, run network commands, or open original session transcripts. Use the file tools (read, edit, write, and shell commands in this folder) and finish within this one turn: do not schedule follow-ups, start loops, or spawn subagents.
 
 Mode: ${mode === 'init' ? 'INIT: memory_summary.md does not exist yet; build MEMORY.md (extending it when it exists) and memory_summary.md from the inputs.' : 'INCREMENTAL: update the existing memory with the changes listed in the diff.'}
@@ -192,13 +194,36 @@ For a deleted rollout_summaries/ file, find its file name and session id in MEMO
 
 Outputs, all in this folder:
 
-1. MEMORY.md, the searchable handbook. Blocks start with "# Task Group: <project, working directory, or workflow family>", then "scope: <what it covers and when to use it>" and "applies_to: cwd=<directory or family>; reuse_rule=<when it is safe to reuse>". The body lists "## Task <n>: <description, outcome>" sections, each with "### rollout_summary_files" (exact file names under rollout_summaries/, with session ids) and "### keywords", followed by block-level "## User preferences", "## Reusable knowledge", and "## Failures and how to do differently" where they have content. Use "-" bullets, no bold text. Merge into existing blocks rather than duplicating them; put the most useful and recent memory first. Edit MEMORY.md in place with small edits; it can be large, so search it instead of reading it whole.
+1. MEMORY.md, the searchable handbook. Blocks start with "# Task Group: <project, working directory, or workflow family>", then "scope: <what it covers and when to use it>" and "applies_to: cwd=<directory or family>; reuse_rule=<when it is safe to reuse>". The body lists "## Task <n>: <description, outcome>" sections, each with "### rollout_summary_files" (exact file names under rollout_summaries/, with session ids) and "### keywords", followed by block-level "## User preferences", "## Reusable knowledge", and "## Failures and how to do differently" where they have content. Use "-" bullets, no bold text. Merge into existing blocks rather than duplicating them; put the most useful and recent memory first. Edit MEMORY.md in place with small edits; it can be large, so search it instead of reading it whole. Keep it under ${String(memoryBytes)} bytes: add new memory in condensed form and fold repeats into what is already there; a separate pass condenses older blocks when the file is over the bound.
 
 2. memory_summary.md, read at the start of every new session. Its first line is exactly "v1", then "## User Profile" (who the user is and how they work, from evidence), "## User preferences" (only ways of working the user stated as a default or that recur across tasks, each with its scope), "## General Tips" (short, high-value tips across projects), and "## What's in Memory" (recent work grouped by "### <project scope>" and "#### <YYYY-MM-DD>", each item pointing to its rollout_summaries/ file or MEMORY.md block with one sentence on when it matters; older topics compact under "### Older Memory Topics"). Keep the whole file under ${String(summaryBytes)} bytes. If its first line is not "v1", rewrite it whole.
 
 3. skills/<name>/SKILL.md, optional: only for a procedure that recurred and that you can write reliably, with front matter "name" and "description" (with trigger phrases), then when to use it, inputs, numbered steps with exact commands, pitfalls, and how to verify. Prefer improving an existing skill to adding one.
 
 Rules: ground every claim in the inputs; never invent preferences, decisions, or pointers. Keep later corrections over earlier claims. Replace any secret with [REDACTED_SECRET]. Do not edit raw_memories.md, rollout_summaries/, notes/, or ${DIFF_FILE}. When nothing meaningful changed, leave the files as they are. Finish with one short sentence saying what you changed.`
+}
+
+/**
+ * The task of one trim agent, which makes MEMORY.md smaller by condensing its last blocks.
+ * @param root - the memory folder.
+ * @param size - the current size of MEMORY.md, in bytes.
+ * @param target - the size to bring it under, in bytes.
+ * @param blocks - the blocks to condense or remove, in file order.
+ * @returns the task text.
+ */
+export function trimTask(root: string, size: number, target: number, blocks: readonly HandbookBlock[]): string {
+  const outline = blocks.map(block => `- line ${String(block.line)}, ${String(block.bytes)} bytes: ${block.heading}`).join('\n')
+  return `You are the trim step of an agent memory system. Your working directory is the memory folder ${root}. MEMORY.md, the searchable handbook future sessions of this user read, is ${String(size)} bytes; bring it under ${String(target)} bytes. Work only inside this folder: read and edit files here, and do not touch anything outside it, run network commands, or open original session transcripts. Use the file tools (read, edit, write, and shell commands in this folder) and finish within this one turn: do not schedule follow-ups, start loops, or spawn subagents.
+
+Work on these blocks at the end of MEMORY.md, where the older and less used memory sits. Read each one by its line range, never the whole file:
+${outline}
+
+For each block:
+- Remove it when it only records one-off work whose result no longer matters: a finished check, a test run, a transient incident, or steps that other blocks already cover.
+- Otherwise condense it to what a future session can reuse: keep the scope and applies_to lines, the User preferences, the Reusable knowledge, and the Failures and how to do differently, each as short "-" bullets; reduce each "## Task <n>" section to one line with its outcome and its rollout_summaries/ file names; drop narration, command transcripts, and keywords already in the heading.
+- When another block covers the same project or workflow, merge the reusable parts into it and remove this block.
+
+Keep every user preference and every correction of an earlier claim that a block holds, unless another block already states it. Do not edit raw_memories.md, rollout_summaries/, notes/, or skills/. When memory_summary.md points to a block you removed, point it to the block that holds the merged content, or drop that pointer. Finish with one short sentence saying what you removed and what you condensed.`
 }
 
 /**

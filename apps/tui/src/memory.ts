@@ -49,6 +49,8 @@ export interface MemoryStatus {
   readonly pendingNotes: number
   /** Sessions waiting for a retry after a failed extraction. */
   readonly failing: number
+  /** Sessions whose extraction failed too often; they are tried again after new activity. */
+  readonly gaveUp: number
   /** Whether a pass runs in this Host now. */
   readonly running: boolean
   /** The latest extraction pass of this Host. */

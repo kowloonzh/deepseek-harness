@@ -43,6 +43,8 @@ export interface MemoryPaths {
   readonly phase2Lock: string
   /** The latest consolidation report, by any Host. */
   readonly phase2Report: string
+  /** When the latest MEMORY.md trim started, by any Host. */
+  readonly trimReport: string
 }
 
 /** File name of the consolidation diff inside the memory folder. */
@@ -71,6 +73,7 @@ export function memoryPaths(root: string): MemoryPaths {
     usage: join(state, 'usage'),
     phase2Lock: join(state, 'phase2.lock'),
     phase2Report: join(state, 'phase2.json'),
+    trimReport: join(state, 'trim.json'),
   }
 }
 
@@ -92,12 +95,30 @@ export interface Stage1Record {
   readonly lastUsage: number | null
 }
 
-/** A failed extraction, retried after `retryAt`. */
+/** A failed extraction, retried after `retryAt` until the attempt limit; new Session activity starts the count again. */
 export interface FailureRecord {
   readonly sessionId: string
+  /** Failed attempts on the Session as of `sourceUpdatedAt`. */
   readonly attempts: number
   readonly retryAt: number
   readonly error: string
+  /** Last Session activity the failed attempts read. Absent in records written before it was kept. */
+  readonly sourceUpdatedAt?: number
+  /** How the model ended its reply, when the reply was not usable. */
+  readonly finishReason?: string
+  /** Characters in the reply saved next to this record as `<file>.reply.txt`. */
+  readonly replyChars?: number
+}
+
+/** What one failed extraction leaves behind. */
+export interface ExtractionFailureInput {
+  readonly sessionId: string
+  readonly error: string
+  /** Last Session activity the attempt read. */
+  readonly sourceUpdatedAt: number
+  /** The model's reply, when it came back but could not be used; stored with secrets redacted by the caller. */
+  readonly reply?: string | undefined
+  readonly finishReason?: string | undefined
 }
 
 /** Retry delays after the first, second, and later failed extractions of a Session. */
@@ -194,18 +215,69 @@ export function readFailure(paths: MemoryPaths, sessionId: string): Promise<Fail
 }
 
 /**
- * Record a failed extraction and when to retry it.
+ * Read every failure record.
  * @param paths - the memory folder.
- * @param sessionId - the Session.
- * @param error - what failed.
+ * @returns the records, in no particular order.
+ */
+export async function readAllFailures(paths: MemoryPaths): Promise<FailureRecord[]> {
+  const records: FailureRecord[] = []
+  for (const file of await listFiles(paths.failures)) {
+    if (!file.endsWith('.json')) continue
+    const record = await readJson<FailureRecord>(join(paths.failures, file))
+    if (record !== undefined) records.push(record)
+  }
+  return records
+}
+
+/**
+ * Whether a failed Session is not tried again until it has new activity.
+ * @param failure - the failure record.
+ * @param maxAttempts - failed attempts after which extraction stops.
+ * @returns true once the attempts reach the limit.
+ */
+export function failureGaveUp(failure: FailureRecord, maxAttempts: number): boolean {
+  return failure.attempts >= maxAttempts
+}
+
+/**
+ * Whether a failed Session may be extracted now.
+ * @param failure - the failure record.
+ * @param updatedAt - the Session's last activity.
+ * @param now - the current time.
+ * @param maxAttempts - failed attempts after which extraction stops.
+ * @returns true when the Session has activity the failures did not read, or its retry is due and under the limit.
+ */
+export function failureAllowsRetry(failure: FailureRecord, updatedAt: number, now: number, maxAttempts: number): boolean {
+  if (failure.sourceUpdatedAt !== undefined && updatedAt > failure.sourceUpdatedAt) return true
+  return !failureGaveUp(failure, maxAttempts) && failure.retryAt <= now
+}
+
+/**
+ * Record a failed extraction and when to retry it, and keep the unusable reply for diagnosis.
+ * Attempts count again from 1 when the Session has activity the earlier failures did not read.
+ * @param paths - the memory folder.
+ * @param input - the failure.
  * @param now - the current time.
  * @returns the stored record.
  */
-export async function recordFailure(paths: MemoryPaths, sessionId: string, error: string, now: number): Promise<FailureRecord> {
-  const attempts = ((await readFailure(paths, sessionId))?.attempts ?? 0) + 1
+export async function recordFailure(paths: MemoryPaths, input: ExtractionFailureInput, now: number): Promise<FailureRecord> {
+  const previous = await readFailure(paths, input.sessionId)
+  const sameSource = previous !== undefined && (previous.sourceUpdatedAt === undefined || previous.sourceUpdatedAt >= input.sourceUpdatedAt)
+  const attempts = (sameSource ? previous.attempts : 0) + 1
   const delay = RETRY_DELAYS_MS[Math.min(attempts, RETRY_DELAYS_MS.length) - 1] ?? RETRY_DELAYS_MS[0]
-  const record: FailureRecord = { sessionId, attempts, retryAt: now + delay, error: error.slice(0, 500) }
-  await writeWhole(join(paths.failures, `${sessionFileName(sessionId)}.json`), `${JSON.stringify(record)}\n`)
+  const base = join(paths.failures, sessionFileName(input.sessionId))
+  const record: FailureRecord = {
+    sessionId: input.sessionId,
+    attempts,
+    retryAt: now + delay,
+    error: input.error.slice(0, 500),
+    sourceUpdatedAt: input.sourceUpdatedAt,
+    ...(input.finishReason === undefined ? {} : { finishReason: input.finishReason }),
+    ...(input.reply === undefined ? {} : { replyChars: input.reply.length }),
+  }
+  if (input.reply === undefined) await rm(`${base}.reply.txt`, { force: true })
+  else await writeWhole(`${base}.reply.txt`, input.reply)
+  await writeWhole(`${base}.json`, `${JSON.stringify(record)}\n`)
   return record
 }
 
@@ -215,16 +287,9 @@ export async function recordFailure(paths: MemoryPaths, sessionId: string, error
  * @param sessionId - the Session.
  */
 export async function clearFailure(paths: MemoryPaths, sessionId: string): Promise<void> {
-  await rm(join(paths.failures, `${sessionFileName(sessionId)}.json`), { force: true })
-}
-
-/**
- * Count Sessions waiting for a retry.
- * @param paths - the memory folder.
- * @returns how many failure records exist.
- */
-export async function countFailures(paths: MemoryPaths): Promise<number> {
-  return (await listFiles(paths.failures)).filter(file => file.endsWith('.json')).length
+  const base = join(paths.failures, sessionFileName(sessionId))
+  await rm(`${base}.json`, { force: true })
+  await rm(`${base}.reply.txt`, { force: true })
 }
 
 /** An identity for this Host process, unique among the Hosts sharing a folder. */
@@ -572,6 +637,67 @@ export async function commitBaseline(root: string, message: string): Promise<voi
  */
 export async function unstage(root: string): Promise<void> {
   await git(root, ['reset', '--quiet'])
+}
+
+/**
+ * Put files back as the baseline has them, removing files the baseline lacks; other files keep their changes.
+ * @param root - the memory folder.
+ * @param files - folder-relative files and directories.
+ */
+export async function restoreBaseline(root: string, files: readonly string[]): Promise<void> {
+  await git(root, ['reset', '--quiet'])
+  const tracked = (await git(root, ['ls-tree', '--name-only', 'HEAD', '--', ...files])).split('\n').filter(line => line !== '')
+  if (tracked.length > 0) await git(root, ['checkout', '--quiet', 'HEAD', '--', ...tracked])
+  await git(root, ['clean', '--quiet', '-fd', '--', ...files])
+}
+
+/** One `# Task Group:` block of MEMORY.md, or the text before the first one. */
+export interface HandbookBlock {
+  /** 1-based line the block starts on. */
+  readonly line: number
+  /** Size in UTF-8 bytes. */
+  readonly bytes: number
+  /** The block's first line. */
+  readonly heading: string
+}
+
+/**
+ * Split MEMORY.md into its task-group blocks, in file order.
+ * @param text - MEMORY.md.
+ * @returns the blocks; text before the first heading is a block of its own.
+ */
+export function handbookBlocks(text: string): HandbookBlock[] {
+  const blocks: { line: number; bytes: number; heading: string }[] = []
+  let current: { line: number; bytes: number; heading: string } | undefined
+  const lines = text.split('\n')
+  for (const [index, line] of lines.entries()) {
+    if (current === undefined || line.startsWith('# Task Group:')) {
+      current = { line: index + 1, bytes: 0, heading: line }
+      blocks.push(current)
+    }
+    // Every line but the last ends with a newline.
+    current.bytes += Buffer.byteLength(line) + (index < lines.length - 1 ? 1 : 0)
+  }
+  return blocks.filter(block => block.bytes > 0)
+}
+
+/**
+ * Pick the blocks one trim works on: from the end of MEMORY.md, where the older and less useful memory sits,
+ * until they hold the bytes to remove.
+ * @param blocks - every block, in file order.
+ * @param bytesToRemove - how much the trim must take out.
+ * @returns the chosen blocks, in file order.
+ */
+export function trimBlocks(blocks: readonly HandbookBlock[], bytesToRemove: number): HandbookBlock[] {
+  const chosen: HandbookBlock[] = []
+  let total = 0
+  for (const block of [...blocks].reverse()) {
+    if (total >= bytesToRemove) break
+    if (!block.heading.startsWith('# Task Group:')) continue
+    chosen.unshift(block)
+    total += block.bytes
+  }
+  return chosen
 }
 
 /**
