@@ -23,6 +23,7 @@
   },
   "files": [
     "bin/dsh-delegate.sh",
+    "bin/dsh-delegate-progress.mjs",
     "lib/index.js",
     "lib/host/*.js",
     "lib/types/**/*.d.ts",
