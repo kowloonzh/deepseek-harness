@@ -7,7 +7,9 @@
  * these commands exist only while the Host shares this machine.
  */
 
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -35,6 +37,8 @@ export interface DelegateRequest {
   readonly cwd: string
   /** Present when this terminal runs inside a Herdr pane. */
   readonly herdr: DelegateHerdr | undefined
+  /** Absolute run directory the script creates; it keeps the prompt as `prompt.md`. */
+  readonly runDir: string
 }
 
 /**
@@ -71,6 +75,40 @@ export function delegateHerdr(env: NodeJS.ProcessEnv): DelegateHerdr | undefined
 }
 
 /**
+ * A new run directory for one delegation, chosen before the model writes its prompt so the
+ * instruction can name the file that keeps it.
+ * @param env - the terminal's environment, read for `XDG_STATE_HOME`.
+ * @param agent - the external agent.
+ * @param now - the current time.
+ * @returns an absolute path under `${XDG_STATE_HOME:-~/.local/state}/dsh-delegate/` that does not exist yet.
+ */
+export function delegateRunDir(env: NodeJS.ProcessEnv, agent: DelegateAgent, now: Date = new Date()): string {
+  const state = env.XDG_STATE_HOME?.startsWith('/') === true ? env.XDG_STATE_HOME : join(homedir(), '.local', 'state')
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const stamp = `${String(now.getFullYear())}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  return join(state, 'dsh-delegate', `${stamp}-${agent}-${randomBytes(3).toString('hex')}`)
+}
+
+/** The opening lines of a {@link delegatePrompt} instruction, up to the subtask. */
+const DELEGATE_HEADER = new RegExp(
+  '^/(agy|codex|claude): delegate the following subtask to the external `\\1` coding agent and report the result back to me\\.\\n\\nSubtask:\\n',
+  'u',
+)
+
+/**
+ * The command a delegation instruction came from, for showing it in the transcript as typed.
+ * @param text - a user message.
+ * @returns `/<agent> <subtask>` for a delegation instruction; other text unchanged.
+ */
+export function delegateCommandOfText(text: string): string {
+  const header = DELEGATE_HEADER.exec(text)
+  if (header === null) return text
+  const end = text.lastIndexOf(`\n\nSteps:\n1. Write a complete, self-contained prompt for ${header[1] ?? ''}.`)
+  if (end < header[0].length) return text
+  return `/${header[1] ?? ''} ${text.slice(header[0].length, end)}`
+}
+
+/**
  * Quote one shell word with single quotes.
  * @param value - the raw word.
  * @returns the word, safe to paste into a POSIX shell command line.
@@ -85,11 +123,13 @@ export function shellQuote(value: string): string {
  * @returns prompt text sent as an ordinary user message.
  */
 export function delegatePrompt(request: DelegateRequest): string {
-  const { agent, task, script, cwd, herdr } = request
+  const { agent, task, script, cwd, herdr, runDir } = request
+  const promptFile = join(runDir, 'prompt.md')
   const words = [
     'bash', shellQuote(script),
     '--agent', agent,
     '--cwd', shellQuote(cwd),
+    '--run-dir', shellQuote(runDir),
     ...(herdr === undefined
       ? []
       : ['--herdr-pane', shellQuote(herdr.pane), '--herdr-bin', shellQuote(herdr.bin), '--herdr-socket', shellQuote(herdr.socket)]),
@@ -113,8 +153,8 @@ export function delegatePrompt(request: DelegateRequest): string {
     'DSH_DELEGATE_PROMPT',
     '```',
     '',
-    `   ${where} The output ends with the agent's final report and the run directory holding prompt.md, result.md, and run.log. A non-zero exit means the agent failed, timed out (124), or its tab was closed (125).`,
-    `3. Do not wait for it: do not call job_output on it in this turn. Tell me in one line that ${agent} is running and end your turn, so I can keep working with you meanwhile. When the job finishes, its completion notice opens a new turn; read the full output with job_output if the notice is truncated.`,
+    `   ${where} It saves your prompt as ${promptFile}; the output ends with the agent's final report and the run directory, which also holds result.md and run.log. A non-zero exit means the agent failed, timed out (124), or its tab was closed (125).`,
+    `3. Do not wait for it: do not call job_output on it in this turn. Reply briefly and end your turn, so I can keep working with you meanwhile: say that ${agent} is running, give the prompt file ${promptFile}, and summarize the prompt you wrote in a few bullets (goal, key context and constraints you passed on, deliverable, what it must not touch). When the job finishes, its completion notice opens a new turn; read the full output with job_output if the notice is truncated.`,
     '4. Until then, do not edit files the subtask covers. When it finishes, check its report against the actual result (diff, test output, generated files) instead of trusting it, then tell me what was done, what you verified, and what is left.',
     'If background jobs are unavailable, run it in the foreground and wait instead.',
   ].join('\n')
