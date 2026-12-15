@@ -116,10 +116,45 @@ describe.skipIf(process.platform === 'win32')('dsh-delegate.sh', () => {
     const { env, work } = fixture('printf "args:%s|cwd:%s\\n" "$*" "$PWD"')
     const result = run(env, ['--agent', 'claude', '--cwd', work], 'do the thing')
     expect(result.status).toBe(0)
-    expect(result.stdout).toContain(`args:-p do the thing --dangerously-skip-permissions|cwd:${work}`)
+    expect(result.stdout).toContain(`args:-p do the thing --output-format stream-json --verbose --dangerously-skip-permissions|cwd:${work}`)
     const dir = /run directory: (\S+)/u.exec(result.stdout)?.[1] ?? ''
     expect(readFileSync(join(dir, 'prompt.md'), 'utf8')).toBe('do the thing')
     expect(readFileSync(join(dir, 'exit-code'), 'utf8').trim()).toBe('0')
+  })
+
+  it('shows the text and tool calls of a stream-json run and reports its final answer', () => {
+    const claude = [
+      { type: 'system', subtype: 'init', cwd: '/w', model: 'm1' },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls -la' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', content: 'a.txt\nb.txt', is_error: false }] } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Looked around.' }] } },
+      { type: 'result', subtype: 'success', is_error: false, duration_ms: 2500, result: 'All done.' },
+    ]
+    const agy = [
+      { event: 'init', init: { cwd: '/w' } },
+      { event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'make test' } } } },
+      { event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', tool_name: 'run_command', duration_seconds: 1.2 } },
+      { event: 'step_update', step_update: { step_type: 'agent_response', state: 'ACTIVE', text_delta: 'Tests ' } },
+      { event: 'step_update', step_update: { step_type: 'agent_response', state: 'DONE', text_delta: 'pass.' } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'Tests pass.', duration_seconds: 3 } },
+      'not json',
+    ]
+    const lines = (events: readonly unknown[]) => events.map(event => (typeof event === 'string' ? event : JSON.stringify(event))).join('\n')
+    const { env, work } = fixture(`if [[ $0 == */claude ]]; then cat <<'EOF'\n${lines(claude)}\nEOF\nelse cat <<'EOF'\n${lines(agy)}\nEOF\nfi`)
+    const claudeDir = join(work, '..', 'claude-run')
+    const claudeRun = run(env, ['--agent', 'claude', '--cwd', work, '--run-dir', claudeDir], 'task')
+    expect(claudeRun.status).toBe(0)
+    expect(claudeRun.stdout).toContain('===== claude report (exit 0) =====\nAll done.\n')
+    expect(readFileSync(join(claudeDir, 'progress.log'), 'utf8')).toBe(
+      'claude started in /w (m1)\n▸ Bash: ls -la\n  ✓ a.txt\nLooked around.\nclaude finished: success 2.5s\n',
+    )
+    expect(readFileSync(join(claudeDir, 'events.jsonl'), 'utf8')).toBe(`${lines(claude)}\n`)
+    const agyDir = join(work, '..', 'agy-run')
+    const agyRun = run(env, ['--agent', 'agy', '--cwd', work, '--run-dir', agyDir], 'task')
+    expect(agyRun.stdout).toContain('===== agy report (exit 0) =====\nTests pass.\n')
+    expect(readFileSync(join(agyDir, 'progress.log'), 'utf8')).toBe(
+      'agy started in /w\n▸ run_command: make test\n  ✓ run_command 1.2s\nTests pass.\nagy finished: SUCCESS 3.0s\nnot json\n',
+    )
   })
 
   it('reads the final codex message from its output file and honors argument overrides', () => {
