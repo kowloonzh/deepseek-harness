@@ -20,7 +20,7 @@ import { TuiRemoteClient } from './remote.ts'
 import { localized, messages } from './locale.ts'
 import { ReadlineEditor } from './readline.ts'
 import { runShellLine, shellLine, shellResultText } from './shell.ts'
-import { delegateHerdr, delegatePrompt, delegateScriptPath, isDelegateAgent, type DelegateAgent } from './delegate.ts'
+import { delegateHerdr, delegatePrompt, delegateRunDir, delegateScriptPath, isDelegateAgent, type DelegateAgent } from './delegate.ts'
 import { HerdrReporter } from './herdr.ts'
 import {
   notificationMethod,
@@ -1642,7 +1642,14 @@ export class TuiApp {
       this.setNotice(messages.delegateUsage(agent))
       return
     }
-    const text = delegatePrompt({ agent, task, script, cwd: process.cwd(), herdr: delegateHerdr(this.env) })
+    const text = delegatePrompt({
+      agent,
+      task,
+      script,
+      cwd: process.cwd(),
+      herdr: delegateHerdr(this.env),
+      runDir: delegateRunDir(this.env, agent),
+    })
     try {
       await this.remote.prompt(sessionId, buildPromptContent(text, []), QUEUE_MODE)
     } catch (error) {

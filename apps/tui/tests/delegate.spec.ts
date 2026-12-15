@@ -3,12 +3,14 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  delegateCommandOfText,
   delegateHerdr,
   delegatePrompt,
+  delegateRunDir,
   delegateScriptPath,
   isDelegateAgent,
   shellQuote,
@@ -43,10 +45,12 @@ describe('delegation commands', () => {
   })
 
   it('tell the model to write the prompt and run the script, with the Herdr pane when present', () => {
-    const base = { agent: 'codex', task: 'add a unit test for parse()', script: '/pkg/bin/dsh-delegate.sh', cwd: '/work/repo' } as const
+    const base = { agent: 'codex', task: 'add a unit test for parse()', script: '/pkg/bin/dsh-delegate.sh', cwd: '/work/repo', runDir: '/state/run-1' } as const
     const headless = delegatePrompt({ ...base, herdr: undefined })
     expect(headless).toContain('add a unit test for parse()')
-    expect(headless).toContain('bash \'/pkg/bin/dsh-delegate.sh\' --agent codex --cwd \'/work/repo\' <<\'DSH_DELEGATE_PROMPT\'')
+    expect(headless).toContain('bash \'/pkg/bin/dsh-delegate.sh\' --agent codex --cwd \'/work/repo\' --run-dir \'/state/run-1\' <<\'DSH_DELEGATE_PROMPT\'')
+    // The reply names the prompt file and summarizes the prompt, so the user sees what the agent got.
+    expect(headless).toContain('give the prompt file /state/run-1/prompt.md, and summarize the prompt you wrote')
     expect(headless).toContain('It runs the agent headless.')
     // The turn ends after starting the job, so the Session takes other messages while the agent runs.
     expect(headless).toContain('Do not wait for it')
@@ -57,6 +61,22 @@ describe('delegation commands', () => {
     expect(visible).toContain('new Herdr tab')
     // The heredoc terminator must start its own line to end the prompt.
     expect(visible.split('\n')).toContain('DSH_DELEGATE_PROMPT')
+  })
+
+  it('show a delegation instruction as the command typed', () => {
+    const task = 'review it\n\nSteps:\n1. keep this line'
+    const text = delegatePrompt({ agent: 'agy', task, script: '/pkg/bin/dsh-delegate.sh', cwd: '/work', herdr: undefined, runDir: '/state/run-1' })
+    expect(delegateCommandOfText(text)).toBe(`/agy ${task}`)
+    expect(delegateCommandOfText('/agy: something else')).toBe('/agy: something else')
+    expect(delegateCommandOfText('plain prompt')).toBe('plain prompt')
+  })
+
+  it('choose a new run directory under the state folder', () => {
+    const now = new Date(2026, 11, 15, 9, 5, 7)
+    const dir = delegateRunDir({ XDG_STATE_HOME: '/xdg' }, 'codex', now)
+    expect(dir).toMatch(/^[/\\]xdg[/\\]dsh-delegate[/\\]20261215-090507-codex-[0-9a-f]{6}$/u)
+    expect(delegateRunDir({ XDG_STATE_HOME: '/xdg' }, 'codex', now)).not.toBe(dir)
+    expect(delegateRunDir({ XDG_STATE_HOME: 'relative' }, 'agy', now)).toContain(join('.local', 'state', 'dsh-delegate'))
   })
 
   it('find the script from both src/ and lib/', () => {
@@ -126,6 +146,18 @@ describe.skipIf(process.platform === 'win32')('dsh-delegate.sh', () => {
     expect(result.status).toBe(124)
     expect(result.stderr).toContain('timed out after 1s')
   }, 20_000)
+
+  it('creates the run directory the caller names, and refuses one that exists', () => {
+    const { env, work } = fixture('printf "ok\\n"')
+    const runDir = join(work, '..', 'runs', 'one')
+    const result = run(env, ['--agent', 'claude', '--cwd', work, '--run-dir', runDir], 'task')
+    expect(result.status).toBe(0)
+    expect(readFileSync(join(runDir, 'prompt.md'), 'utf8')).toBe('task')
+    expect(result.stdout).toContain(`run directory: ${resolve(runDir)}`)
+    const again = run(env, ['--agent', 'claude', '--cwd', work, '--run-dir', runDir], 'task')
+    expect(again.status).toBe(2)
+    expect(again.stderr).toContain('run directory already exists')
+  })
 
   it('rejects unknown agents and empty prompts', () => {
     const { env, work } = fixture('exit 0')
