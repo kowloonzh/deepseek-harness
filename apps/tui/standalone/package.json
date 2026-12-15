@@ -26,6 +26,7 @@
   "files": [
     "bin/dsh-tui.js",
     "bin/dsh-delegate.sh",
+    "bin/dsh-delegate-progress.mjs",
     "lib/index.js",
     "lib/host/next-prompt.js",
     "lib/host/loop.js",
