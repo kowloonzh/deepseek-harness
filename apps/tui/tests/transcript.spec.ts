@@ -19,6 +19,7 @@ import {
   steerResend,
 } from '../src/transcript.ts'
 import { selfPacedRunText } from '../src/loop.ts'
+import { delegatePrompt } from '../src/delegate.ts'
 
 const sessionId = brandString<SessionId>('session-test')
 
@@ -104,6 +105,15 @@ describe('terminal transcript projection', () => {
     expect(state.title).toBe('Fix tests')
     expect(state.model).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
     expect(state.tokens).toEqual({ input: 12, output: 4, cacheRead: 8, cacheWrite: 0 })
+  })
+
+  it('shows a delegation instruction as the command typed', () => {
+    const text = delegatePrompt({ agent: 'codex', task: 'review the diff', script: '/pkg/bin/dsh-delegate.sh', cwd: '/work', herdr: undefined, runDir: '/state/run-1' })
+    const state = applyFollowFrame(initialTranscript(), {
+      type: 'event',
+      event: { type: 'user/message', seq: 1, time: 1, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+    })
+    expect(state.items.map(item => [item.kind, item.text])).toEqual([['user', '/codex review the diff']])
   })
 
   it('renders user, assistant, reasoning, and tool events', () => {
