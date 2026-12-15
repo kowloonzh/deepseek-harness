@@ -16,6 +16,9 @@ import {
   memoryPaths,
   readFailure,
   recordFailure,
+  clearFailure,
+  failureAllowsRetry,
+  failureGaveUp,
   redactSecrets,
   selectForConsolidation,
   stagedDiff,
@@ -117,10 +120,39 @@ describe('read counts', () => {
 describe('failures', () => {
   it('backs off longer after each failure', async () => {
     await ensureMemoryRoot(paths, undefined)
-    const first = await recordFailure(paths, 'session-a', 'boom', 0)
-    const second = await recordFailure(paths, 'session-a', 'boom', 0)
+    const first = await recordFailure(paths, { sessionId: 'session-a', error: 'boom', sourceUpdatedAt: 10 }, 0)
+    const second = await recordFailure(paths, { sessionId: 'session-a', error: 'boom', sourceUpdatedAt: 10 }, 0)
     expect(second.retryAt).toBeGreaterThan(first.retryAt)
     expect((await readFailure(paths, 'session-a'))?.attempts).toBe(2)
+  })
+
+  it('keeps the unusable reply and its finish reason, and drops them on success', async () => {
+    await ensureMemoryRoot(paths, undefined)
+    const failure = await recordFailure(paths, { sessionId: 'session-a', error: 'no JSON', sourceUpdatedAt: 10, reply: '{"raw_memory": "cut', finishReason: 'max-tokens' }, 0)
+    expect(failure).toMatchObject({ finishReason: 'max-tokens', replyChars: 19 })
+    expect(await readFile(join(paths.failures, 'session-a.reply.txt'), 'utf8')).toBe('{"raw_memory": "cut')
+    await recordFailure(paths, { sessionId: 'session-a', error: 'timeout', sourceUpdatedAt: 10 }, 0)
+    expect(await readdir(paths.failures)).toEqual(['session-a.json'])
+    await recordFailure(paths, { sessionId: 'session-a', error: 'no JSON', sourceUpdatedAt: 10, reply: 'x' }, 0)
+    await clearFailure(paths, 'session-a')
+    expect(await readdir(paths.failures)).toEqual([])
+  })
+
+  it('stops retrying at the attempt limit until the Session has new activity', async () => {
+    await ensureMemoryRoot(paths, undefined)
+    let failure = await recordFailure(paths, { sessionId: 'session-a', error: 'boom', sourceUpdatedAt: 10 }, 0)
+    failure = await recordFailure(paths, { sessionId: 'session-a', error: 'boom', sourceUpdatedAt: 10 }, 0)
+    expect(failureGaveUp(failure, 2)).toBe(true)
+    expect(failureAllowsRetry(failure, 10, Number.MAX_SAFE_INTEGER, 2)).toBe(false)
+    expect(failureAllowsRetry(failure, 10, Number.MAX_SAFE_INTEGER, 3)).toBe(true)
+    expect(failureAllowsRetry(failure, 11, 0, 2)).toBe(true)
+    const fresh = await recordFailure(paths, { sessionId: 'session-a', error: 'boom', sourceUpdatedAt: 11 }, 0)
+    expect(fresh.attempts).toBe(1)
+  })
+
+  it('keeps counting records written before the Session activity was kept', () => {
+    const legacy = { sessionId: 'session-a', attempts: 7, retryAt: 0, error: 'boom' }
+    expect(failureAllowsRetry(legacy, 99, 1, 4)).toBe(false)
   })
 })
 

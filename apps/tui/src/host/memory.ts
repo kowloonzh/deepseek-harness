@@ -49,6 +49,7 @@ import {
   EXTRACTION_SYSTEM,
   boundSummary,
   consolidationTask,
+  trimTask,
   extractionInput,
   parseExtractionOutput,
   readPathText,
@@ -58,7 +59,8 @@ import {
   acquireLease,
   clearFailure,
   commitBaseline,
-  countFailures,
+  failureAllowsRetry,
+  failureGaveUp,
   countPendingNotes,
   countedMemoryFile,
   drainUsage,
@@ -67,10 +69,14 @@ import {
   leaseHolder,
   memoryPaths,
   newHostId,
+  handbookBlocks,
+  readAllFailures,
   readAllStage1,
   readFailure,
   readStage1,
   recordFailure,
+  restoreBaseline,
+  trimBlocks,
   redactSecrets,
   selectForConsolidation,
   sessionFileName,
@@ -83,6 +89,7 @@ import {
   writeWhole,
   type Lease,
   type Stage1Record,
+  type FailureRecord,
 } from './memory-store.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -130,6 +137,10 @@ export interface Config {
   readonly maxSessionAgeDays: number
   /** Sessions are extracted only after this long without a prompt, in hours. */
   readonly minIdleHours: number
+  /** Sessions whose rendered transcript is shorter than this are kept out of memory without a model call, in characters. */
+  readonly minTranscriptChars: number
+  /** Regular expressions over a Session's working directory that keep it out of memory, such as scratch and test folders. */
+  readonly excludeCwdPatterns: readonly string[]
   /** Sessions extracted in one pass. */
   readonly maxSessionsPerRun: number
   /** Extractions running at once. */
@@ -142,6 +153,8 @@ export interface Config {
   readonly extractMaxTokens: number
   /** How long one extraction may take, in milliseconds. */
   readonly extractTimeoutMs: number
+  /** Failed extractions of a Session after which it waits for new activity instead of a retry. */
+  readonly maxExtractAttempts: number
   /** Sessions one consolidation uses at most. */
   readonly maxMemories: number
   /** Extracted Sessions not read or made for this long are dropped, in days. */
@@ -150,6 +163,12 @@ export interface Config {
   readonly maxSummaryChars: number
   /** Size the consolidation keeps `memory_summary.md` under, in bytes. */
   readonly summaryBytes: number
+  /** Size bound of `MEMORY.md`, in bytes; a trim pass condenses its last blocks while it is over. */
+  readonly memoryBytes: number
+  /** Bytes one trim pass takes out of `MEMORY.md` at most, so the agent reads a bounded part of it. */
+  readonly trimStepBytes: number
+  /** Time between trim passes while `MEMORY.md` stays over its bound, in hours. */
+  readonly trimIntervalHours: number
   /** Consolidation diff bound given to the Agent, in characters. */
   readonly maxDiffChars: number
   /** How long one consolidation may take, in milliseconds. */
@@ -169,16 +188,22 @@ const DEFAULTS: Config = {
   intervalMs: 3_600_000,
   maxSessionAgeDays: 10,
   minIdleHours: 6,
+  minTranscriptChars: 1_000,
+  excludeCwdPatterns: ['(^|/)tmp(/|$)', '^/private/var/folders/', '^/var/folders/'],
   maxSessionsPerRun: 4,
   concurrency: 2,
   maxInputChars: 120_000,
   maxToolChars: 2_000,
   extractMaxTokens: 8_000,
   extractTimeoutMs: 300_000,
+  maxExtractAttempts: 4,
   maxMemories: 256,
   maxUnusedDays: 30,
   maxSummaryChars: 12_000,
   summaryBytes: 10_000,
+  memoryBytes: 300_000,
+  trimStepBytes: 150_000,
+  trimIntervalHours: 6,
   maxDiffChars: 400_000,
   consolidationTimeoutMs: 1_200_000,
   leaseTtlMs: 120_000,
@@ -234,6 +259,23 @@ export const Config = {
         issues.push({ message: ZERO_ALLOWED.has(key) ? 'expected a non-negative integer' : 'expected a positive integer', path: [key] })
         return DEFAULTS[key]
       }
+      const patterns = (key: 'excludeCwdPatterns'): readonly string[] => {
+        const item = input[key]
+        if (item === undefined) return DEFAULTS[key]
+        if (!Array.isArray(item)) {
+          issues.push({ message: 'expected a list of regular expressions', path: [key] })
+          return DEFAULTS[key]
+        }
+        for (const [index, pattern] of item.entries()) {
+          try {
+            if (typeof pattern !== 'string') throw new TypeError('not a string')
+            void new RegExp(pattern, 'u')
+          } catch (error) {
+            issues.push({ message: `expected a regular expression: ${error instanceof Error ? error.message : String(error)}`, path: [key, index] })
+          }
+        }
+        return item as readonly string[]
+      }
       const config: Config = {
         root: text('root'),
         injectSummary: flag('injectSummary'),
@@ -248,16 +290,22 @@ export const Config = {
         intervalMs: count('intervalMs'),
         maxSessionAgeDays: count('maxSessionAgeDays'),
         minIdleHours: count('minIdleHours'),
+        minTranscriptChars: count('minTranscriptChars'),
+        excludeCwdPatterns: patterns('excludeCwdPatterns'),
         maxSessionsPerRun: count('maxSessionsPerRun'),
         concurrency: count('concurrency'),
         maxInputChars: count('maxInputChars'),
         maxToolChars: count('maxToolChars'),
         extractMaxTokens: count('extractMaxTokens'),
         extractTimeoutMs: count('extractTimeoutMs'),
+        maxExtractAttempts: count('maxExtractAttempts'),
         maxMemories: count('maxMemories'),
         maxUnusedDays: count('maxUnusedDays'),
         maxSummaryChars: count('maxSummaryChars'),
         summaryBytes: count('summaryBytes'),
+        memoryBytes: count('memoryBytes'),
+        trimStepBytes: count('trimStepBytes'),
+        trimIntervalHours: count('trimIntervalHours'),
         maxDiffChars: count('maxDiffChars'),
         consolidationTimeoutMs: count('consolidationTimeoutMs'),
         leaseTtlMs: count('leaseTtlMs'),
@@ -287,6 +335,45 @@ export function memoryRoot(config: Pick<Config, 'root'>, env: NodeJS.ProcessEnv 
 interface Route {
   readonly provider: string
   readonly model: string
+}
+
+/** The text of one extraction reply and how the model ended it. */
+interface ModelReply {
+  readonly text: string
+  readonly finishReason: string | undefined
+}
+
+/** An extraction whose reply came back but held no usable JSON object; the reply is kept for diagnosis. */
+class ExtractionFailure extends Error {
+  /** Last Session activity the attempt read. */
+  readonly sourceUpdatedAt: number
+  /** The reply, secrets redacted. */
+  readonly reply: string
+  /** How the model ended the reply. */
+  readonly finishReason: string | undefined
+
+  /**
+   * @param message - what failed.
+   * @param reply - the unusable reply.
+   */
+  constructor(message: string, reply: Pick<ExtractionFailure, 'sourceUpdatedAt' | 'finishReason'> & { readonly text: string }) {
+    super(message)
+    this.name = 'ExtractionFailure'
+    this.sourceUpdatedAt = reply.sourceUpdatedAt
+    this.reply = reply.text
+    this.finishReason = reply.finishReason
+  }
+}
+
+/**
+ * Split failure records into Sessions waiting for a retry and Sessions waiting for new activity.
+ * @param failures - every failure record.
+ * @param maxAttempts - failed attempts after which extraction stops.
+ * @returns both counts.
+ */
+function countFailures(failures: readonly FailureRecord[], maxAttempts: number): { readonly failing: number; readonly gaveUp: number } {
+  const gaveUp = failures.filter(failure => failureGaveUp(failure, maxAttempts)).length
+  return { failing: failures.length - gaveUp, gaveUp }
 }
 
 /** A Session the extraction may take, with its last activity. */
@@ -402,6 +489,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
     return activity
   }
 
+  const excludedCwds = config.excludeCwdPatterns.map(pattern => new RegExp(pattern, 'u'))
   const candidates = async (now: number, signal: AbortSignal): Promise<Candidate[]> => {
     const oldest = now - config.maxSessionAgeDays * 86_400_000
     const idleBefore = now - config.minIdleHours * 3_600_000
@@ -410,6 +498,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       signal.throwIfAborted()
       const { header } = record
       if (!takesPartInMemory(header, root) || ctx.agents.get(header.id)?.status === 'running') continue
+      if (excludedCwds.some(pattern => header.cwd !== undefined && pattern.test(header.cwd))) continue
       let updatedAt: number
       try {
         updatedAt = await activityOf(header, now)
@@ -421,7 +510,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       const existing = await readStage1(paths, header.id)
       if (existing !== undefined && existing.sourceUpdatedAt >= updatedAt) continue
       const failure = await readFailure(paths, header.id)
-      if (failure !== undefined && failure.retryAt > now) continue
+      if (failure !== undefined && !failureAllowsRetry(failure, updatedAt, now, config.maxExtractAttempts)) continue
       found.push({ header, updatedAt })
     }
     return found.sort((left, right) => right.updatedAt - left.updatedAt)
@@ -478,11 +567,13 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       const transcript = renderTranscript(log.events, { maxChars: config.maxInputChars, maxToolChars: config.maxToolChars })
       const title = (await ctx.sessionQuery.readTitle(header.id).catch(() => undefined))?.title
       let output = { rawMemory: '', summary: '', slug: '' }
-      if (transcript !== '') {
+      if (transcript.length >= config.minTranscriptChars) {
         const timeout = AbortSignal.any([signal, leaseSignal, AbortSignal.timeout(config.extractTimeoutMs)])
         const reply = await callModel(route, extractionInput({ id: header.id, cwd: header.cwd, title }, redactSecrets(transcript)), timeout)
-        const parsed = parseExtractionOutput(reply)
-        if (parsed === undefined) throw new Error('the extraction model did not return the JSON object')
+        const parsed = parseExtractionOutput(reply.text)
+        if (parsed === undefined) {
+          throw new ExtractionFailure('the extraction model did not return the JSON object', { sourceUpdatedAt: updatedAt, text: redactSecrets(reply.text), finishReason: reply.finishReason })
+        }
         output = parsed
       }
       const record: Stage1Record = {
@@ -504,7 +595,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
     return outcome.held ? outcome.value : 'skipped'
   }
 
-  const callModel = async (route: Route, input: string, signal: AbortSignal): Promise<string> => {
+  const callModel = async (route: Route, input: string, signal: AbortSignal): Promise<ModelReply> => {
     const call = await ctx.llm.prepareCall(
       { provider: route.provider, model: route.model, maxTokens: config.extractMaxTokens },
       signal,
@@ -514,6 +605,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       },
     )
     const assembler = new BlockAssembler()
+    let finishReason: string | undefined
     for await (const chunk of call.stream({
       ...call.config,
       system: EXTRACTION_SYSTEM,
@@ -522,8 +614,9 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       signal,
     })) {
       assembler.push(chunk)
+      if (chunk.type === 'finish') finishReason = chunk.reason.kind
     }
-    return extractTextContent(assembler.blocks(), { separator: '\n' })
+    return { text: extractTextContent(assembler.blocks(), { separator: '\n' }), finishReason }
   }
 
   const extract = async (signal: AbortSignal): Promise<MemoryPassReport> => {
@@ -543,8 +636,15 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
           if (signal.aborted) throw error
           counts.failed += 1
           const message = error instanceof Error ? error.message : String(error)
-          const failure = await recordFailure(paths, candidate.header.id, message, Date.now())
-          ctx.logger.warn(`tui-memory: extraction of ${candidate.header.id} failed (attempt ${String(failure.attempts)}): ${failure.error}`)
+          const failure = await recordFailure(paths, {
+            sessionId: candidate.header.id,
+            error: message,
+            sourceUpdatedAt: error instanceof ExtractionFailure ? error.sourceUpdatedAt : candidate.updatedAt,
+            reply: error instanceof ExtractionFailure ? error.reply : undefined,
+            finishReason: error instanceof ExtractionFailure ? error.finishReason : undefined,
+          }, Date.now())
+          const end = failureGaveUp(failure, config.maxExtractAttempts) ? '; no retry until the Session has new activity' : ''
+          ctx.logger.warn(`tui-memory: extraction of ${candidate.header.id} failed (attempt ${String(failure.attempts)}/${String(config.maxExtractAttempts)}${end}): ${failure.error}`)
         }
       }
     }
@@ -556,7 +656,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
     }
   }
 
-  const runConsolidationAgent = async (mode: 'init' | 'incremental', signal: AbortSignal): Promise<void> => {
+  const runConsolidationAgent = async (task: string, signal: AbortSignal): Promise<void> => {
     // An Agent created here records no model selection, so it needs an explicit route.
     const route: AgentOptions | undefined = config.consolidateProvider !== undefined && config.consolidateModel !== undefined
       ? { provider: config.consolidateProvider, model: config.consolidateModel }
@@ -585,7 +685,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
         const timer = setTimeout(stop, config.consolidationTimeoutMs)
         try {
           agent.followup(createUserMessage({
-            content: [{ type: 'text', text: consolidationTask(root, mode, config.summaryBytes) }],
+            content: [{ type: 'text', text: task }],
             source: { kind: 'user' },
           }))
           await settled(agent)
@@ -613,6 +713,35 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
     return `${await read(paths.handbook)}\u0000${await read(paths.summary)}`
   }
 
+  /**
+   * Condense the last blocks of MEMORY.md when it is over its bound and no trim started within the interval.
+   * Runs only on a folder that matches its baseline, so a failed trim can put the baseline back.
+   */
+  const trim = async (now: number, signal: AbortSignal): Promise<MemoryPassReport | undefined> => {
+    const handbook = await readFile(paths.handbook, 'utf8').catch(() => '')
+    const size = Buffer.byteLength(handbook)
+    if (size <= config.memoryBytes || (await readSummary()) === undefined) return undefined
+    const last = await readFile(paths.trimReport, 'utf8').then(text => (JSON.parse(text) as { readonly at: number }).at, () => 0)
+    if (now - last < config.trimIntervalHours * 3_600_000) return undefined
+    await writeWhole(paths.trimReport, `${JSON.stringify({ at: now })}\n`)
+    const target = Math.max(config.memoryBytes, size - config.trimStepBytes)
+    const blocks = trimBlocks(handbookBlocks(handbook), size - target)
+    if (blocks.length === 0) return undefined
+    try {
+      await runConsolidationAgent(trimTask(root, size, target, blocks), signal)
+      const summary = await readSummary()
+      if (summary?.split('\n')[0]?.trim() !== 'v1') throw new Error('memory_summary.md is missing or does not start with v1')
+      const after = Buffer.byteLength(await readFile(paths.handbook, 'utf8').catch(() => ''))
+      if (after >= size) throw new Error(`the trim agent left MEMORY.md at ${String(after)} bytes (was ${String(size)})`)
+      await commitBaseline(root, `Trim MEMORY.md (${String(size)} -> ${String(after)} bytes)`)
+      const over = after > config.memoryBytes ? `; still over ${String(config.memoryBytes)}, the next trim is due in ${String(config.trimIntervalHours)}h` : ''
+      return { at: Date.now(), outcome: 'ok', detail: `trimmed MEMORY.md from ${String(size)} to ${String(after)} bytes${over}` }
+    } catch (error) {
+      await restoreBaseline(root, ['MEMORY.md', 'memory_summary.md', 'skills'])
+      throw error
+    }
+  }
+
   const consolidate = async (): Promise<MemoryPassReport> => {
     const outcome = await withLease(paths.phase2Lock, async (signal) => {
       const now = Date.now()
@@ -627,7 +756,10 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       const selected = selectForConsolidation(updated, { maxMemories: config.maxMemories, maxUnusedDays: config.maxUnusedDays }, now)
       await syncInputs(paths, selected)
       const diff = await stagedDiff(root)
-      if (diff === '') return { at: Date.now(), outcome: 'ok' as const, detail: `nothing new; ${String(selected.length)} Sessions in memory` }
+      if (diff === '') {
+        const trimmed = await trim(now, signal)
+        return trimmed ?? { at: Date.now(), outcome: 'ok' as const, detail: `nothing new; ${String(selected.length)} Sessions in memory` }
+      }
       const mode = (await readSummary()) === undefined ? 'init' as const : 'incremental' as const
       const shown = diff.length <= config.maxDiffChars
         ? diff
@@ -635,7 +767,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       await writeWhole(paths.diff, shown)
       try {
         const before = await memoryText()
-        await runConsolidationAgent(mode, signal)
+        await runConsolidationAgent(consolidationTask(root, mode, config.summaryBytes, config.memoryBytes), signal)
         const summary = await readSummary()
         if (summary?.split('\n')[0]?.trim() !== 'v1') throw new Error('memory_summary.md is missing or does not start with v1')
         if (await memoryText() === before) throw new Error('the consolidation agent changed neither MEMORY.md nor memory_summary.md')
@@ -689,7 +821,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       extracted: records.filter(record => record.rawMemory !== '').length,
       selected: raw.split('\n').filter(line => line.startsWith('## Session ')).length,
       pendingNotes: await countPendingNotes(paths),
-      failing: await countFailures(paths),
+      ...countFailures(await readAllFailures(paths), config.maxExtractAttempts),
       running: pass !== undefined || holder === hostId,
       extraction: lastExtraction,
       consolidation,

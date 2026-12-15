@@ -184,7 +184,7 @@ export const localized = {
     return [
       `Memory: ${status.root}`,
       `New sessions: ${status.hasSummary ? 'get memory_summary.md' : 'get nothing yet (no memory_summary.md)'}`,
-      `Sessions extracted: ${String(status.extracted)} · in memory: ${String(status.selected)} · waiting for retry: ${String(status.failing)}`,
+      `Sessions extracted: ${String(status.extracted)} · in memory: ${String(status.selected)} · waiting for retry: ${String(status.failing)} · given up until new activity: ${String(status.gaveUp)}`,
       `Notes not yet taken in: ${String(status.pendingNotes)}`,
       `Running now: ${status.running ? 'yes' : 'no'}`,
       `Last extraction (this Host): ${pass(status.extraction)}`,
