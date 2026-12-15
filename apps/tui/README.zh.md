@@ -79,7 +79,7 @@ Session 建立前 TUI 先画一帧启动画面（`DeepSeek Harness` 和
 /codex add unit tests for parseInterval in apps/tui/src/loop.ts
 ```
 
-在 Herdr pane 中，agent 运行在同一 workspace 的新 tab 里，打开时不抢焦点，过程可见且不挤占 TUI 的 pane，agent 退出后 tab 自动关闭；不在 Herdr 中或无法打开 tab 时以无头方式运行。两种方式都用打印模式（`agy -p`、`claude -p`、`codex exec`）并跳过权限确认，因为没有人应答；Host 环境中的 `DSH_DELEGATE_AGY_ARGS`、`DSH_DELEGATE_CLAUDE_ARGS` 和 `DSH_DELEGATE_CODEX_ARGS` 会替换这些默认参数。除非模型传入 `--timeout`，一次运行在一小时后停止；每次运行在 TUI 指定、经 `--run-dir` 传入的目录中保留 `prompt.md`、`result.md` 和 `run.log`，该目录位于 `$XDG_STATE_HOME/dsh-delegate/`（默认 `~/.local/state/dsh-delegate/`）下。这些命令要求 agent 在 Host 的 `PATH` 中；`DSH_URL` 指向其他机器上的 Host 时它们会隐藏，因为脚本由 Host 的 shell 运行。agent 在 TUI 的工作目录中工作，运行期间模型不应修改相同的文件。
+在 Herdr pane 中，agent 运行在同一 workspace 的新 tab 里，打开时不抢焦点，过程可见且不挤占 TUI 的 pane，agent 退出后 tab 自动关闭；不在 Herdr 中或无法打开 tab 时以无头方式运行。两种方式都用打印模式（`agy -p`、`claude -p`、`codex exec`）并跳过权限确认，因为没有人应答；agy 和 claude 以 stream-json 格式输出，由 `bin/dsh-delegate-progress.mjs` 转成实时显示的 agent 文字和工具调用，保存为 `progress.log`，原始事件保存在 `events.jsonl`；Host 环境中的 `DSH_DELEGATE_AGY_ARGS`、`DSH_DELEGATE_CLAUDE_ARGS` 和 `DSH_DELEGATE_CODEX_ARGS` 会替换这些默认参数。除非模型传入 `--timeout`，一次运行在一小时后停止；每次运行在 TUI 指定、经 `--run-dir` 传入的目录中保留 `prompt.md`、`result.md` 和 `run.log`，该目录位于 `$XDG_STATE_HOME/dsh-delegate/`（默认 `~/.local/state/dsh-delegate/`）下。这些命令要求 agent 在 Host 的 `PATH` 中；`DSH_URL` 指向其他机器上的 Host 时它们会隐藏，因为脚本由 Host 的 shell 运行。agent 在 TUI 的工作目录中工作，运行期间模型不应修改相同的文件。
 
 ## 在 fork 中工作
 

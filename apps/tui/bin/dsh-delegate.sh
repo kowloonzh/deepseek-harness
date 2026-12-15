@@ -13,6 +13,11 @@
 # when the agent exits. Without it, or when the tab cannot be opened, the agent runs headless in
 # this process.
 #
+# agy and claude run with --output-format stream-json (claude also with --verbose); the run shows
+# their text and tool calls as they happen, keeps that feed in progress.log and the raw events in
+# events.jsonl, and takes the final answer from the result event. Without node it falls back to
+# their plain output, which appears only at the end.
+#
 # Each run keeps prompt.md, result.md, run.log, and exit-code in its own directory under
 # ${XDG_STATE_HOME:-~/.local/state}/dsh-delegate/; the last line of output names that directory.
 # --run-dir names a new directory instead, so the caller knows where the prompt is kept before the
@@ -31,7 +36,7 @@
 set -uo pipefail
 
 usage() {
-  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -94,6 +99,11 @@ fi
 # The runner is what actually starts the agent, in this process or in a Herdr pane. It records
 # the exit status last, so a present exit-code file means result.md and run.log are complete.
 agent_path="$(command -v "$agent")"
+# agy and claude print nothing until they finish in plain print mode, so their stream-json events
+# go through dsh-delegate-progress.mjs, which shows text and tool calls as they happen.
+progress_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dsh-delegate-progress.mjs"
+node_path=''
+[[ -f "$progress_script" ]] && node_path="$(command -v node || true)"
 q() { printf '%q' "$1"; }
 {
   printf '#!/usr/bin/env bash\n'
@@ -103,7 +113,16 @@ q() { printf '%q' "$1"; }
     claude|agy)
       env_name="DSH_DELEGATE_$(printf '%s' "$agent" | tr '[:lower:]' '[:upper:]')_ARGS"
       printf 'args=(%s)\n' "${!env_name:---dangerously-skip-permissions}"
-      printf '%s -p "$(cat "$run_dir/prompt.md")" "${args[@]}" </dev/null 2>"$run_dir/run.log" | tee "$run_dir/result.md"\n' "$(q "$agent_path")"
+      if [[ -n "$node_path" ]]; then
+        stream=(--output-format stream-json)
+        [[ "$agent" == claude ]] && stream+=(--verbose)
+        printf '%s -p "$(cat "$run_dir/prompt.md")" %s "${args[@]}" </dev/null 2>"$run_dir/run.log"' "$(q "$agent_path")" "${stream[*]}"
+        printf ' | %s %s --agent %s --result "$run_dir/result.md" --events "$run_dir/events.jsonl"' \
+          "$(q "$node_path")" "$(q "$progress_script")" "$agent"
+        printf ' | tee "$run_dir/progress.log"\n'
+      else
+        printf '%s -p "$(cat "$run_dir/prompt.md")" "${args[@]}" </dev/null 2>"$run_dir/run.log" | tee "$run_dir/result.md"\n' "$(q "$agent_path")"
+      fi
       ;;
     codex)
       printf 'args=(%s)\n' "${DSH_DELEGATE_CODEX_ARGS:---dangerously-bypass-approvals-and-sandbox --skip-git-repo-check}"
@@ -122,7 +141,8 @@ report() {
   if [[ -s "$run_dir/result.md" ]]; then
     cat "$run_dir/result.md"
   else
-    printf '(no final report; last lines of run.log follow)\n'
+    printf '(no final report; the last lines of its output follow)\n'
+    [[ -s "$run_dir/progress.log" ]] && tail -n 40 "$run_dir/progress.log"
     tail -n 40 "$run_dir/run.log" 2>/dev/null
   fi
   printf '\n===== run directory: %s =====\n' "$run_dir"
