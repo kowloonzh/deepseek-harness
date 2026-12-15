@@ -10,6 +10,7 @@ import type {
   SessionQueuedItem,
   SessionState,
 } from '@deepseek-ai/dsh-api-session-controller/types'
+import { delegateCommandOfText } from './delegate.ts'
 import { promptOfRunText, scheduledPrompts } from './loop.ts'
 import { NEXT_PROMPT_COMMAND } from './suggest.ts'
 import { LOOP_COMMAND } from './loop.ts'
@@ -451,8 +452,9 @@ function applyEvent(
       return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text: prompts.map(prompt => `${SCHEDULED_MARK} ${prompt}`).join('\n') }]
     }
     if (source?.kind !== 'user' && source?.kind !== 'retry') return items
-    // The first run of a self-paced `/loop` shows as its prompt, without the model's instruction.
-    const text = promptOfRunText(messageBlocks(data.content).text)
+    // The first run of a self-paced `/loop` shows as its prompt, and a delegation as the command
+    // typed, without the model's instruction.
+    const text = delegateCommandOfText(promptOfRunText(messageBlocks(data.content).text))
     if (text.trim() === '') return items
     return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text, forkSeq: forkSeqFor(items, event.seq, boundarySeq) }]
   }

@@ -3,7 +3,7 @@
 # final report. The TUI's /agy, /codex, and /claude commands ask the Session's model to call this
 # script through its shell tool, so the report lands in the Session log.
 #
-#   bash dsh-delegate.sh --agent <agy|codex|claude> [--cwd DIR] [--prompt-file FILE]
+#   bash dsh-delegate.sh --agent <agy|codex|claude> [--cwd DIR] [--prompt-file FILE] [--run-dir DIR]
 #                        [--timeout SECS] [--herdr-pane ID] [--herdr-bin PATH] [--herdr-socket PATH]
 #
 # The prompt comes from --prompt-file, or from stdin when that option is absent.
@@ -15,6 +15,8 @@
 #
 # Each run keeps prompt.md, result.md, run.log, and exit-code in its own directory under
 # ${XDG_STATE_HOME:-~/.local/state}/dsh-delegate/; the last line of output names that directory.
+# --run-dir names a new directory instead, so the caller knows where the prompt is kept before the
+# run starts; it must not exist yet.
 #
 # Agents run unattended, so the default arguments skip their permission prompts:
 #   agy     -p --dangerously-skip-permissions
@@ -29,7 +31,7 @@
 set -uo pipefail
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -40,6 +42,7 @@ die() {
 agent=''
 cwd="$PWD"
 prompt_file=''
+run_dir=''
 timeout_secs=3600
 herdr_pane=''
 herdr_bin=''
@@ -50,6 +53,7 @@ while (($# > 0)); do
     --agent) agent="${2:-}"; shift 2 ;;
     --cwd) cwd="${2:-}"; shift 2 ;;
     --prompt-file) prompt_file="${2:-}"; shift 2 ;;
+    --run-dir) run_dir="${2:-}"; [[ -n "$run_dir" ]] || die '--run-dir takes a directory'; shift 2 ;;
     --timeout) timeout_secs="${2:-}"; shift 2 ;;
     --herdr-pane) herdr_pane="${2:-}"; shift 2 ;;
     --herdr-bin) herdr_bin="${2:-}"; shift 2 ;;
@@ -69,9 +73,15 @@ esac
 cwd="$(cd "$cwd" && pwd)"
 command -v "$agent" >/dev/null 2>&1 || die "$agent is not on PATH" 127
 
-state_root="${XDG_STATE_HOME:-$HOME/.local/state}/dsh-delegate"
-mkdir -p "$state_root" && chmod 700 "$state_root" || die "cannot create $state_root" 1
-run_dir="$(mktemp -d "$state_root/$(date +%Y%m%d-%H%M%S)-$agent-XXXXXX")" || die "cannot create a run directory under $state_root" 1
+if [[ -n "$run_dir" ]]; then
+  [[ ! -e "$run_dir" ]] || die "run directory already exists: $run_dir"
+  mkdir -p "$(dirname "$run_dir")" && mkdir -m 700 "$run_dir" || die "cannot create run directory $run_dir" 1
+  run_dir="$(cd "$run_dir" && pwd)"
+else
+  state_root="${XDG_STATE_HOME:-$HOME/.local/state}/dsh-delegate"
+  mkdir -p "$state_root" && chmod 700 "$state_root" || die "cannot create $state_root" 1
+  run_dir="$(mktemp -d "$state_root/$(date +%Y%m%d-%H%M%S)-$agent-XXXXXX")" || die "cannot create a run directory under $state_root" 1
+fi
 
 if [[ -n "$prompt_file" ]]; then
   [[ -f "$prompt_file" ]] || die "prompt file does not exist: $prompt_file"
