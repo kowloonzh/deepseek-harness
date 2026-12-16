@@ -15,7 +15,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -144,7 +144,12 @@ export async function writeWhole(path: string, text: string): Promise<void> {
   await rename(temporary, path)
 }
 
-async function readJson<T>(path: string): Promise<T | undefined> {
+/**
+ * Read a JSON file of the memory folder.
+ * @param path - the file.
+ * @returns its value, or undefined when it is missing or not JSON.
+ */
+export async function readJson<T>(path: string): Promise<T | undefined> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
@@ -436,10 +441,8 @@ export async function drainUsage(paths: MemoryPaths): Promise<Map<string, { coun
  * @returns the path relative to the memory folder, or undefined.
  */
 export function countedMemoryFile(root: string, path: string): string | undefined {
-  const prefix = root.endsWith('/') ? root : `${root}/`
-  if (!path.startsWith(prefix)) return undefined
-  const relative = path.slice(prefix.length)
-  return /^rollout_summaries\/[^/]+\.md$/u.test(relative) ? relative : undefined
+  const file = relative(root, path).split(sep).join('/')
+  return /^rollout_summaries\/[^/]+\.md$/u.test(file) ? file : undefined
 }
 
 /** Summary files this plugin writes end in `.dsh-<8 characters>.md`; imported ones never do. */
@@ -571,9 +574,13 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** How long one Host may take to create the memory folder before another takes over. */
+const INIT_LEASE_MS = 60_000
+
 /**
  * Create the memory folder when it is missing: the state folders, a git repository whose first
- * commit is the baseline, and, when `codexRoot` holds memories, a copy of them.
+ * commit is the baseline, and, when `codexRoot` holds memories, a copy of them. Hosts that start
+ * together wait for the one that creates it; an earlier attempt that stopped halfway is finished.
  * @param paths - the memory folder.
  * @param codexRoot - codex's memory folder to import from, or undefined to import nothing.
  * @returns whether codex memories were imported now.
@@ -582,13 +589,39 @@ export async function ensureMemoryRoot(paths: MemoryPaths, codexRoot: string | u
   for (const directory of [paths.root, paths.stage1, paths.failures, paths.claims, paths.usage, paths.notes]) {
     await mkdir(directory, { recursive: true })
   }
-  if (await exists(join(paths.root, '.git'))) return false
-  const imported = codexRoot !== undefined && await importCodexMemories(paths, codexRoot)
-  await writeWhole(join(paths.root, '.gitignore'), GITIGNORE)
-  await git(paths.root, ['init', '--quiet'])
-  await git(paths.root, ['add', '-A'])
-  await git(paths.root, ['commit', '--quiet', '--allow-empty', '-m', imported ? 'Import codex memories' : 'Start memory'])
-  return imported
+  const owner = newHostId()
+  for (const deadline = Date.now() + 2 * INIT_LEASE_MS; Date.now() < deadline;) {
+    if (await hasBaseline(paths.root)) return false
+    const lease = await acquireLease(join(paths.state, 'init.lock'), owner, INIT_LEASE_MS)
+    if (lease === undefined) {
+      await new Promise(resolve => setTimeout(resolve, LEASE_SETTLE_MS))
+      continue
+    }
+    try {
+      if (await hasBaseline(paths.root)) return false
+      const imported = codexRoot !== undefined && await importCodexMemories(paths, codexRoot)
+      await writeWhole(join(paths.root, '.gitignore'), GITIGNORE)
+      await git(paths.root, ['init', '--quiet'])
+      await git(paths.root, ['add', '-A'])
+      await git(paths.root, ['commit', '--quiet', '--allow-empty', '-m', imported ? 'Import codex memories' : 'Start memory'])
+      return imported
+    } finally {
+      await lease.release()
+    }
+  }
+  throw new Error(`another Host did not finish creating ${paths.root}`)
+}
+
+async function hasBaseline(root: string): Promise<boolean> {
+  if (!await exists(join(root, '.git'))) return false
+  try {
+    await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    return true
+  } catch (error) {
+    // git exits with 1 when the repository has no commit; any other failure is a broken one.
+    if ((error as { readonly code?: unknown }).code === 1) return false
+    throw error
+  }
 }
 
 /**
@@ -621,34 +654,50 @@ export async function stagedDiff(root: string): Promise<string> {
 }
 
 /**
- * Make the current folder the new baseline.
+ * Keep the staged state, so a run can be committed or undone without other changes made meanwhile.
  * @param root - the memory folder.
+ * @returns the git tree id.
+ */
+export async function stagedTree(root: string): Promise<string> {
+  return (await git(root, ['write-tree'])).trim()
+}
+
+/**
+ * Make a staged state plus the present text of some files the new baseline. Anything else that
+ * changed since, such as a note written meanwhile, stays a change for the next consolidation.
+ * @param root - the memory folder.
+ * @param tree - the state from {@link stagedTree}.
+ * @param files - folder-relative files and directories the run may have changed.
  * @param message - commit message.
  */
-export async function commitBaseline(root: string, message: string): Promise<void> {
-  await git(root, ['add', '-A'])
+export async function commitBaseline(root: string, tree: string, files: readonly string[], message: string): Promise<void> {
+  await git(root, ['read-tree', tree])
+  for (const file of files) {
+    // git refuses a path that neither the index nor the folder has.
+    if (await exists(join(root, file)) || await isStaged(root, file)) await git(root, ['add', '-A', '--', file])
+  }
   if ((await git(root, ['diff', '--cached', '--name-only'])).trim() === '') return
   await git(root, ['commit', '--quiet', '-m', message])
 }
 
 /**
- * Unstage everything, keeping the folder's files as they are for the next attempt.
+ * Put files back as a staged state has them, removing files it lacks, and unstage everything;
+ * other files keep their changes for the next attempt.
  * @param root - the memory folder.
+ * @param tree - the state from {@link stagedTree}.
+ * @param files - folder-relative files and directories.
  */
-export async function unstage(root: string): Promise<void> {
+export async function restoreStaged(root: string, tree: string, files: readonly string[]): Promise<void> {
+  await git(root, ['read-tree', tree])
+  for (const file of files) {
+    if (await isStaged(root, file)) await git(root, ['checkout', '--quiet', '--', file])
+  }
+  await git(root, ['clean', '--quiet', '-fd', '--', ...files])
   await git(root, ['reset', '--quiet'])
 }
 
-/**
- * Put files back as the baseline has them, removing files the baseline lacks; other files keep their changes.
- * @param root - the memory folder.
- * @param files - folder-relative files and directories.
- */
-export async function restoreBaseline(root: string, files: readonly string[]): Promise<void> {
-  await git(root, ['reset', '--quiet'])
-  const tracked = (await git(root, ['ls-tree', '--name-only', 'HEAD', '--', ...files])).split('\n').filter(line => line !== '')
-  if (tracked.length > 0) await git(root, ['checkout', '--quiet', 'HEAD', '--', ...tracked])
-  await git(root, ['clean', '--quiet', '-fd', '--', ...files])
+async function isStaged(root: string, file: string): Promise<boolean> {
+  return (await git(root, ['ls-files', '--', file])) !== ''
 }
 
 /** One `# Task Group:` block of MEMORY.md, or the text before the first one. */

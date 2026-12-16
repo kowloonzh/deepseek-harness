@@ -4,17 +4,16 @@
  *
  * A fixed loop is one recurring Host task that ends 7 days after it starts. A self-paced loop
  * is a chain of one-shot Host tasks: each run ends with the model calling `loop_wakeup`, which
- * books the next run. Both deliver to the Session that started them and carry the title prefix
- * {@link LOOP_TITLE_PREFIX}, which the TUI and the `loop_wakeup` plugin share. Both end
+ * books the next run. Both deliver to the Session that started them and end
  * {@link LOOP_LIFETIME_MS} after they start: a fixed loop through its rrule `UNTIL`, a self-paced
- * loop through the end time its run text carries.
+ * loop through the end time its run text carries. That end, or the title prefix
+ * {@link LOOP_TITLE_PREFIX}, identifies a loop task, so one the model retitled still counts.
  *
  * A loop follows its Session, not a terminal: the TUI pauses a Session's loops when it leaves the
  * Session and resumes them when it opens the Session again, deleting the ones past their end.
  *
- * The `/loop` listing is wider than that prefix: it shows every active task delivering to the
- * Session, since the model can retitle a loop with `schedule_edit` or start its own recurring
- * task with `schedule_create`. Each row's pace is read from the task's timing, not its title.
+ * The `/loop` listing also shows the Session's other active tasks, since the model can start its
+ * own recurring task with `schedule_create`. Each row's pace is read from the task's timing, not its title.
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -36,7 +35,7 @@ export const LOOP_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
 /** Schedule task titles are bounded by the Host. */
 const MAX_TITLE_CHARS = 120
 const SECONDS: Readonly<Record<string, number>> = { s: 1, m: 60, h: 3600, d: 86_400 }
-const LEADING_INTERVAL = /^(\d+)([smhd])$/u
+const LEADING_INTERVAL = /^(\d+)([smhd])(?:\s+|$)/u
 const TRAILING_INTERVAL = /\s+every\s+(\d+\s*)?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\s*$/iu
 
 /** What one `/loop` line asks for. */
@@ -64,10 +63,9 @@ export function parseLoopCommand(args: string): LoopCommand {
     const which = stop[1]
     return { kind: 'stop', which: which === undefined || which.toLowerCase() === 'all' ? 'all' : Number(which) }
   }
-  const [first = '', ...rest] = text.split(/\s+/u)
-  const leading = LEADING_INTERVAL.exec(first)
+  const leading = LEADING_INTERVAL.exec(text)
   if (leading !== null) {
-    return start(rest.join(' '), Number(leading[1]) * (SECONDS[leading[2] ?? 's'] ?? 1))
+    return start(text.slice(leading[0].length), Number(leading[1]) * (SECONDS[leading[2] ?? 's'] ?? 1))
   }
   const trailing = TRAILING_INTERVAL.exec(text)
   if (trailing !== null) {
@@ -120,9 +118,15 @@ export function intervalLabel(minutes: number): string {
 export function loopTitle(pace: string, prompt: string): string {
   const head = `${LOOP_TITLE_PREFIX}${pace} · `
   const summary = prompt.replace(/\s+/gu, ' ').trim()
-  const room = MAX_TITLE_CHARS - Array.from(head).length
-  const chars = Array.from(summary)
-  return head + (chars.length <= room ? summary : `${chars.slice(0, room - 1).join('')}…`)
+  // The Host counts UTF-16 units; the cut still falls between code points.
+  const room = MAX_TITLE_CHARS - head.length
+  if (summary.length <= room) return head + summary
+  let cut = ''
+  for (const char of summary) {
+    if (cut.length + char.length > room - 1) break
+    cut += char
+  }
+  return `${head}${cut}…`
 }
 
 /**
@@ -160,13 +164,14 @@ export function selfPacedRunText(prompt: string, endsAt: number): string {
   return [
     prompt,
     '',
-    `(This prompt runs in a /loop with no fixed interval. When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt`,
+    `${RUN_NOTE} When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt`,
     `unchanged and a delay_seconds from ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)} that fits what you are waiting for,`,
     'or call it with stop: true when the work is complete or no longer needs repeating.',
     `${ENDS_AT_LABEL}${new Date(endsAt).toISOString()}.)`,
   ].join('\n')
 }
 
+const RUN_NOTE = '(This prompt runs in a /loop with no fixed interval.'
 const ENDS_AT_LABEL = 'The loop ends at '
 
 /**
@@ -182,15 +187,19 @@ export function loopEndsAt(entry: ScheduleCatalogEntry): number | undefined {
     const [year, month, day, hour, minute, second] = until.slice(1).map(Number)
     return Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute, second)
   }
-  const index = entry.prompt.lastIndexOf(ENDS_AT_LABEL)
+  return runTextEndsAt(entry.prompt)
+}
+
+function runTextEndsAt(text: string): number | undefined {
+  const index = text.lastIndexOf(ENDS_AT_LABEL)
   if (index < 0) return undefined
-  const time = Date.parse(entry.prompt.slice(index + ENDS_AT_LABEL.length).replace(/\.\)$/u, ''))
+  const time = Date.parse(text.slice(index + ENDS_AT_LABEL.length).trimEnd().replace(/\.\)$/u, ''))
   return Number.isNaN(time) ? undefined : time
 }
 
 /**
- * Every task of one Session, in any status, that belongs to a loop: titled as one, or listed in
- * `owned` because this terminal created it.
+ * Every task of one Session, in any status, that belongs to a loop: recognized by
+ * {@link isLoopTask}, or listed in `owned` because this terminal created it.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @param owned - ids of loop tasks this terminal created.
@@ -210,7 +219,7 @@ export function loopTasks(
  * @returns the prompt alone; other text unchanged.
  */
 export function promptOfRunText(text: string): string {
-  const marker = text.indexOf('\n\n(This prompt runs in a /loop with no fixed interval.')
+  const marker = text.indexOf(`\n\n${RUN_NOTE}`)
   return marker < 0 ? text : text.slice(0, marker)
 }
 
@@ -241,22 +250,27 @@ function startedAt(entry: ScheduleCatalogEntry): number {
 }
 
 /**
- * The active or paused tasks of one Session that still carry the `/loop` title prefix, oldest first.
+ * The active or paused loop tasks of one Session, oldest first.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
- * @returns its loop-titled tasks.
+ * @returns its loop tasks.
  */
 export function sessionLoops(catalog: readonly ScheduleCatalogEntry[], sessionId: SessionId): ScheduleCatalogEntry[] {
   return sessionSchedules(catalog, sessionId).filter(isLoopTask)
 }
 
 /**
- * Whether a task carries the `/loop` title prefix.
+ * Whether a task belongs to a `/loop`, by its title prefix, its self-paced run text, or an rrule
+ * that ends exactly {@link LOOP_LIFETIME_MS} after it starts.
  * @param entry - a Host task.
- * @returns true for a task a `/loop` created and nothing has retitled.
+ * @returns true for a loop task, also after the model retitled it.
  */
-export function isLoopTask(entry: { readonly title: string }): boolean {
-  return entry.title.startsWith(LOOP_TITLE_PREFIX)
+export function isLoopTask(entry: ScheduleCatalogEntry): boolean {
+  if (entry.title.startsWith(LOOP_TITLE_PREFIX) || isSelfPacedTask(entry)) return true
+  if (entry.kind !== 'rrule') return false
+  const start = /^DTSTART:(\d{8}T\d{6}Z)$/mu.exec(entry.rrule)?.[1]
+  const endsAt = loopEndsAt(entry)
+  return start !== undefined && endsAt !== undefined && start === rruleInstant(endsAt - LOOP_LIFETIME_MS)
 }
 
 /**
@@ -266,7 +280,7 @@ export function isLoopTask(entry: { readonly title: string }): boolean {
  * @returns the pace label.
  */
 export function schedulePace(entry: ScheduleCatalogEntry): string {
-  if (entry.title.startsWith(SELF_PACED_TITLE_PREFIX)) return 'self-paced'
+  if (isSelfPacedTask(entry)) return 'self-paced'
   switch (entry.kind) {
     case 'after':
     case 'at':
@@ -280,13 +294,28 @@ export function schedulePace(entry: ScheduleCatalogEntry): string {
     case 'cron':
       return `cron ${entry.expression}`
     case 'rrule': {
-      const rule = /(?:^|\n)RRULE:(.*)$/mu.exec(entry.rrule)?.[1] ?? ''
-      const frequency = /(?:^|;)FREQ=([A-Z]+)/u.exec(rule)?.[1]
-      const interval = Number(/(?:^|;)INTERVAL=(\d+)/u.exec(rule)?.[1] ?? '1')
-      const unit = frequency === undefined ? undefined : RRULE_UNIT_SECONDS[frequency]
-      return unit === undefined ? 'rrule' : `every ${durationLabel(unit * interval)}`
+      const seconds = recurrenceSeconds(entry)
+      return seconds === undefined ? 'rrule' : `every ${durationLabel(seconds)}`
     }
   }
+}
+
+/** The interval of a plain secondly to daily rrule, or undefined for any other timing. */
+function recurrenceSeconds(entry: ScheduleCatalogEntry): number | undefined {
+  if (entry.kind !== 'rrule') return undefined
+  const rule = /(?:^|\n)RRULE:(.*)$/mu.exec(entry.rrule)?.[1] ?? ''
+  const unit = RRULE_UNIT_SECONDS[/(?:^|;)FREQ=([A-Z]+)/u.exec(rule)?.[1] ?? '']
+  return unit === undefined ? undefined : unit * Number(/(?:^|;)INTERVAL=(\d+)/u.exec(rule)?.[1] ?? '1')
+}
+
+/**
+ * Whether a task runs more than once.
+ * @param entry - a Host task.
+ * @returns false for a one-shot task, including an rrule limited to one run.
+ */
+export function isRepeatingTask(entry: ScheduleCatalogEntry): boolean {
+  if (entry.kind === 'after' || entry.kind === 'at') return false
+  return entry.kind !== 'rrule' || !/;COUNT=1(?:;|$)/mu.test(entry.rrule)
 }
 
 const RRULE_UNIT_SECONDS: Readonly<Record<string, number>> = { SECONDLY: 1, MINUTELY: 60, HOURLY: 3600, DAILY: 86_400 }
@@ -335,10 +364,30 @@ function untilLabel(ms: number): string {
  * @returns the prompts it carries, or undefined when the text is not a schedule framing.
  */
 export function scheduledPrompts(text: string): string[] | undefined {
+  return framedPrompts(text)?.map(promptOfRunText)
+}
+
+/**
+ * The self-paced run a delivered message starts: the text the TUI sent for the first run, or the
+ * Schedule reminder of a later one.
+ * @param text - a user message.
+ * @returns the loop it belongs to, or undefined when the message starts no self-paced run.
+ */
+export function selfPacedRunOf(text: string): SelfPacedRun | undefined {
+  for (const run of (framedPrompts(text) ?? [text]).reverse()) {
+    const prompt = promptOfRunText(run)
+    const endsAt = prompt === run ? undefined : runTextEndsAt(run)
+    if (endsAt !== undefined) return { prompt: prompt.trim(), endsAt }
+  }
+  return undefined
+}
+
+/** The prompts of a Schedule framing as booked, including the note of a self-paced run. */
+function framedPrompts(text: string): string[] | undefined {
   const lines = text.split('\n')
   if (lines[0] === '[SCHEDULE REMINDER]') {
     const prompt = framedJson(lines, 'reminder_prompt_json: ')
-    return typeof prompt === 'string' ? [promptOfRunText(prompt)] : undefined
+    return typeof prompt === 'string' ? [prompt] : undefined
   }
   if (lines[0] === '[SCHEDULE REMINDER BATCH]') {
     const items = framedJson(lines, 'reminders_json: ')
@@ -346,7 +395,7 @@ export function scheduledPrompts(text: string): string[] | undefined {
     return items.flatMap((item: unknown) => {
       if (typeof item !== 'object' || item === null || !('reminder_prompt' in item)) return []
       const prompt = item.reminder_prompt
-      return typeof prompt === 'string' ? [promptOfRunText(prompt)] : []
+      return typeof prompt === 'string' ? [prompt] : []
     })
   }
   return undefined
@@ -375,6 +424,10 @@ function rruleInstant(ms: number): string {
 
 /** The Host command, registered by the `loop_wakeup` plugin, through which the TUI edits a Session's loop tasks. */
 export const LOOP_COMMAND = 'tui-loop'
+/** Error text of {@link LOOP_COMMAND} for input it does not know. */
+export const INVALID_LOOP_REQUEST = 'invalid tui-loop request'
+/** What the TUI steers into a running self-paced run when the user stops its loop. */
+export const LOOP_STOPPED_STEER = 'The user stopped /loop. Do not call loop_wakeup again; finish this run without booking another.'
 
 /**
  * Schedule writes the loop lifecycle needs. The Host command implements them as the receiving
@@ -421,86 +474,146 @@ export function remoteLoopApi(remote: {
   }
 }
 
-/** A self-paced loop the TUI started whose first link `loop_wakeup` has not booked yet. */
-export interface StartedSelfPacedLoop {
+/** One delivered run of a self-paced loop. */
+export interface SelfPacedRun {
   readonly prompt: string
+  /** When the loop ends, in epoch milliseconds. */
   readonly endsAt: number
+}
+
+/** What the `delete` request of {@link LOOP_COMMAND} reports. */
+export interface LoopDeleteResult {
+  /** Whether a self-paced run is still at work or queued, and can book the next one. */
+  readonly inFlight: boolean
+}
+
+/** What resuming a Session's loops did. */
+export interface LoopResumeResult {
+  /** Loops that run in the Session now. */
+  readonly running: number
+  /** Paused loops Schedule did not resume; they stay paused. */
+  readonly failed: number
 }
 
 /** One request of the {@link LOOP_COMMAND} Host command, always about the receiving Session. */
 export type LoopCommandRequest =
   | { readonly op: 'create'; readonly request: ScheduleCreateRequest }
   | { readonly op: 'delete'; readonly ids: readonly string[] }
-  | { readonly op: 'clear-self-paced' }
-  | { readonly op: 'pause'; readonly owned: readonly string[]; readonly running: boolean; readonly started?: StartedSelfPacedLoop }
+  | { readonly op: 'pause'; readonly owned: readonly string[] }
   | { readonly op: 'resume'; readonly owned: readonly string[] }
 
 /**
- * Delete every self-paced link of a Session in any status, so a new self-paced loop starts its
- * own end time.
- * @param api - Schedule writes.
- * @param sessionId - the Session.
- */
-export async function clearSelfPacedLinks(api: LoopScheduleApi, sessionId: SessionId): Promise<void> {
-  for (const entry of loopTasks(await api.catalog(), sessionId).filter(isSelfPacedTask)) await api.remove(entry.id)
-}
-
-/**
- * Pause the loops of a Session the TUI is leaving. When a self-paced run is still in flight and
- * has booked nothing yet, a paused run is booked in its place; `loop_wakeup` then keeps the run
- * it books paused too.
+ * Pause the loops of a Session the TUI is leaving. When a self-paced run is in flight and has
+ * booked nothing yet, a paused run is booked in its place; `loop_wakeup` then keeps the run it
+ * books paused too.
  * @param api - Schedule writes.
  * @param sessionId - the Session being left.
- * @param options - loop tasks this terminal created, whether a turn of the Session runs, and the
- * self-paced loop this terminal started there, if any.
- * @param options.owned - ids of loop tasks this terminal created.
- * @param options.running - whether a turn of the Session is running.
- * @param options.started - the self-paced loop this terminal started in the Session.
+ * @param owned - ids of loop tasks this terminal created.
+ * @param inFlight - the delivered self-paced run that has not called `loop_wakeup` yet, if any.
  */
-export async function pauseSessionLoops(api: LoopScheduleApi, sessionId: SessionId, options: {
-  readonly owned: ReadonlySet<string>
-  readonly running: boolean
-  readonly started?: StartedSelfPacedLoop | undefined
-}): Promise<void> {
-  const tasks = loopTasks(await api.catalog(), sessionId, options.owned)
+export async function pauseSessionLoops(
+  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun,
+): Promise<void> {
+  const tasks = loopTasks(await api.catalog(), sessionId, owned)
   for (const entry of tasks.filter(item => item.status === 'active')) await api.setActive(entry.id, false)
-  const selfPaced = tasks.filter(isSelfPacedTask)
-  if (!options.running || selfPaced.some(item => item.status !== 'ended')) return
-  // Once loop_wakeup has booked a link, the link and not the start record describes the loop.
-  const started = selfPaced.length === 0 ? options.started : undefined
-  const [latest] = selfPaced.sort((left, right) => Date.parse(right.scheduledAt) - Date.parse(left.scheduledAt))
-  const prompt = started?.prompt ?? (latest === undefined ? undefined : promptOfRunText(latest.prompt).trim())
-  const endsAt = started?.endsAt ?? (latest === undefined ? undefined : loopEndsAt(latest))
-  if (prompt === undefined || endsAt === undefined || endsAt <= Date.now()) return
-  const task = await api.create({
-    title: loopTitle('self-paced', prompt),
-    prompt: selfPacedRunText(prompt, endsAt),
-    timing: { kind: 'after', after_seconds: MIN_WAKEUP_SECONDS },
-    target: { kind: 'session', sessionId },
-  })
+  if (inFlight === undefined || tasks.some(item => isSelfPacedTask(item) && item.status !== 'ended')) return
+  if (!fitsBeforeEnd(inFlight.endsAt, MIN_WAKEUP_SECONDS)) return
+  const task = await api.create(selfPacedRunRequest(inFlight, sessionId, MIN_WAKEUP_SECONDS))
   await api.setActive(task.id, false)
 }
 
 /**
- * Resume the loops a Session had paused and delete the ones that ended or are past their 7-day end.
+ * Whether a run booked now is delivered before its loop ends.
+ * @param endsAt - when the loop ends, in epoch milliseconds.
+ * @param delaySeconds - the wait before the run.
+ * @returns false when the run would come at or after the end.
+ */
+export function fitsBeforeEnd(endsAt: number, delaySeconds: number): boolean {
+  return Date.now() + delaySeconds * 1000 < endsAt
+}
+
+/**
+ * The request that books the next run of a self-paced loop.
+ * @param run - the loop's prompt and end time.
+ * @param sessionId - the Session that receives the run.
+ * @param delaySeconds - the wait before it.
+ * @returns the Schedule create request.
+ */
+export function selfPacedRunRequest(run: SelfPacedRun, sessionId: SessionId, delaySeconds: number): ScheduleCreateRequest {
+  return {
+    title: loopTitle('self-paced', run.prompt),
+    prompt: selfPacedRunText(run.prompt, run.endsAt),
+    timing: { kind: 'after', after_seconds: delaySeconds },
+    target: { kind: 'session', sessionId },
+  }
+}
+
+/**
+ * Resume the loops a Session had paused and delete the ones that ended or are past their 7-day
+ * end. A loop that cannot be resumed stays paused and does not keep the others from resuming.
  * @param api - Schedule writes.
  * @param sessionId - the Session being opened.
  * @param owned - ids of loop tasks this terminal created.
- * @returns how many loops run in the Session now.
+ * @param inFlight - the delivered self-paced run that has not called `loop_wakeup` yet, if any.
+ * @returns how many loops run in the Session now, and how many could not be resumed.
  */
-export async function resumeSessionLoops(api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>): Promise<number> {
-  const now = Date.now()
-  let count = 0
+export async function resumeSessionLoops(
+  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun,
+): Promise<LoopResumeResult> {
+  let running = 0
+  let failed = 0
   for (const entry of loopTasks(await api.catalog(), sessionId, owned)) {
-    const endsAt = loopEndsAt(entry)
-    if (entry.status === 'ended' || (endsAt !== undefined && endsAt <= now)) {
-      await api.remove(entry.id)
-      continue
+    try {
+      if (await resumeLoopTask(api, sessionId, entry, inFlight)) running++
+    } catch (error) {
+      // Counted for the caller; the task stays paused and /loop lists it.
+      void error
+      failed++
     }
-    if (entry.status === 'paused') await api.setActive(entry.id, true)
-    count++
   }
-  return count
+  return { running, failed }
+}
+
+/** Resume one loop task or delete it when its loop is over; returns whether the loop runs. */
+async function resumeLoopTask(
+  api: LoopScheduleApi, sessionId: SessionId, entry: ScheduleCatalogEntry, inFlight: SelfPacedRun | undefined,
+): Promise<boolean> {
+  const now = Date.now()
+  const endsAt = loopEndsAt(entry)
+  if (entry.status === 'ended' || (endsAt !== undefined && endsAt <= now)) {
+    await api.remove(entry.id)
+    return false
+  }
+  if (entry.status !== 'paused') return true
+  if (inFlight !== undefined && isSelfPacedTask(entry)) {
+    // The run still at work books the next one; resuming this stand-in would deliver beside it.
+    await api.remove(entry.id)
+    return true
+  }
+  if ((entry.kind === 'after' || entry.kind === 'at') && Date.parse(entry.scheduledAt) <= now) {
+    // Schedule does not resume a one-shot task whose time passed while it was paused.
+    const due = endsAt === undefined || fitsBeforeEnd(endsAt, MIN_WAKEUP_SECONDS)
+    if (due) {
+      await api.create({
+        title: entry.title,
+        prompt: entry.prompt,
+        timing: { kind: 'after', after_seconds: MIN_WAKEUP_SECONDS },
+        target: { kind: 'session', sessionId },
+      })
+    }
+    await api.remove(entry.id)
+    return due
+  }
+  try {
+    await api.setActive(entry.id, true)
+  } catch (error) {
+    const interval = recurrenceSeconds(entry)
+    if (endsAt === undefined || interval === undefined || fitsBeforeEnd(endsAt, interval)) throw error
+    // Less than one interval is left and Schedule found no run in it: the loop is over.
+    await api.remove(entry.id)
+    return false
+  }
+  return true
 }
 
 /**
@@ -526,18 +639,10 @@ export function parseLoopCommandRequest(text: string): LoopCommandRequest | unde
         : undefined
     case 'delete':
       return 'ids' in value && strings(value.ids) ? { op: 'delete', ids: value.ids } : undefined
-    case 'clear-self-paced':
-      return { op: 'clear-self-paced' }
     case 'resume':
       return 'owned' in value && strings(value.owned) ? { op: 'resume', owned: value.owned } : undefined
-    case 'pause': {
-      if (!('owned' in value) || !strings(value.owned) || !('running' in value) || typeof value.running !== 'boolean') return undefined
-      const started = 'started' in value ? value.started : undefined
-      if (started === undefined) return { op: 'pause', owned: value.owned, running: value.running }
-      if (typeof started !== 'object' || started === null || !('prompt' in started) || !('endsAt' in started)
-        || typeof started.prompt !== 'string' || typeof started.endsAt !== 'number') return undefined
-      return { op: 'pause', owned: value.owned, running: value.running, started: { prompt: started.prompt, endsAt: started.endsAt } }
-    }
+    case 'pause':
+      return 'owned' in value && strings(value.owned) ? { op: 'pause', owned: value.owned } : undefined
     default:
       return undefined
   }
@@ -546,8 +651,8 @@ export function parseLoopCommandRequest(text: string): LoopCommandRequest | unde
 /**
  * Whether a task is a link of a self-paced loop.
  * @param entry - a Host task.
- * @returns true for a task titled as a self-paced loop run.
+ * @returns true for a task titled as a self-paced loop run or carrying the run text of one.
  */
-export function isSelfPacedTask(entry: { readonly title: string }): boolean {
-  return entry.title.startsWith(SELF_PACED_TITLE_PREFIX)
+export function isSelfPacedTask(entry: ScheduleCatalogEntry): boolean {
+  return entry.title.startsWith(SELF_PACED_TITLE_PREFIX) || promptOfRunText(entry.prompt) !== entry.prompt
 }
