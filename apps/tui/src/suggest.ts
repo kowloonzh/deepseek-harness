@@ -1,6 +1,6 @@
 /**
  * Wiring for the TUI's Host plugins: the composer's next-prompt suggestion command, the `/loop`
- * wakeup tool, and memory, each loaded by one entry in the Web profile patch.
+ * wakeup tool, memory, and swarm mode, each loaded by one entry in the Web profile patch.
  *
  * The TUI writes the entry at each launch. The profile reloads its patch live, so a Host that is
  * already running picks up the plugin, and one started later loads it with the profile. Writing is
@@ -54,6 +54,14 @@ export const MEMORY_ENTRY: HostPluginEntry = {
   file: 'memory.js',
   begin: '# >>> dsh tui: memory (kept current by dsh tui; DSH_TUI_MEMORY=off stops it)',
   end: '# <<< dsh tui: memory',
+}
+
+/** The plugin serving `/swarm`. */
+export const SWARM_ENTRY: HostPluginEntry = {
+  id: 'tui-swarm',
+  file: 'swarm.js',
+  begin: '# >>> dsh tui: /swarm mode (kept current by dsh tui)',
+  end: '# <<< dsh tui: /swarm mode',
 }
 
 /** What ensuring the entry did. */

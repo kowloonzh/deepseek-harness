@@ -9,7 +9,7 @@ import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { TuiApp } from '../src/app.ts'
 import { normalizeEntryUrl } from '../src/host.ts'
 import { loopTitle, selfPacedRunText } from '../src/loop.ts'
-import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
+import { LOOP_ENTRY, SWARM_ENTRY, entryBlock } from '../src/suggest.ts'
 import { TuiRemoteClient } from '../src/remote.ts'
 import { EmulatedTerminal } from './terminal.ts'
 
@@ -586,6 +586,68 @@ describe('terminal prompt lifecycle', () => {
       await observer.close()
       input.destroy()
       output.destroy()
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('turns swarm mode on with a task, keeps it on, shows the board, and turns it off', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-swarm-'))
+    const overlay = join(directory, 'swarm.overlay.yml')
+    await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/swarm.ts'), SWARM_ENTRY))
+    const host = await launchWebScaffold({ compareReplaySession: false, extraOverlayPath: overlay })
+    const remote = await TuiRemoteClient.connect({
+      ...normalizeEntryUrl(host.authenticatedUrl), close: async () => {},
+    }, {
+      approval: () => Promise.resolve('rejected'),
+      question: () => Promise.resolve({ answers: [] }),
+      answers: () => true,
+      sessionStatus: () => {},
+      sessionError: () => {},
+    })
+    const prompts: string[] = []
+    remote.prompt = async (_sessionId, content) => {
+      prompts.push(content.filter(part => part.type === 'text').map(part => part.text).join(''))
+    }
+    const sessionId = await remote.createSession(host.workspaceCwd)
+    const open = () => {
+      const input = new PassThrough()
+      const output = new PassThrough()
+      const stdin = input as NodeJS.ReadStream
+      const stdout = output as NodeJS.WriteStream
+      stdin.setRawMode = () => stdin
+      stdout.rows = 30
+      stdout.columns = 140
+      let app: TuiApp | undefined
+      const running = TuiApp.run({
+        remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
+        onApp: (value) => { app = value },
+      })
+      const frame = (): string => (app?.screenLines() ?? []).join('\n').replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '')
+      return { input, running, frame }
+    }
+    const { input, running, frame } = open()
+    try {
+      await expect.poll(frame).toContain('deepseek-v4-flash')
+      expect(frame()).not.toContain('· swarm ·')
+      input.write('/swarm split the parser work\r')
+      await expect.poll(() => prompts).toEqual(['split the parser work'])
+      await expect.poll(frame).toContain('· swarm ·')
+      input.write('/swarm board\r')
+      await expect.poll(frame).toContain('Swarm: on · 0/')
+      expect(frame()).toContain('Tasks: none yet')
+      expect(frame()).not.toContain('"members"')
+      input.write('/swarm off\r')
+      await expect.poll(frame).toContain('Swarm mode is off.')
+      await expect.poll(frame).not.toContain('· swarm ·')
+      input.write('/swarm\r')
+      await expect.poll(frame).toContain('Swarm mode is on for this session')
+      await expect.poll(frame).toContain('· swarm ·')
+      expect(prompts).toHaveLength(1)
+    } finally {
+      input.write('\u0003/quit\r')
+      await running
+      input.destroy()
       await host.close()
       await rm(directory, { recursive: true, force: true })
     }
