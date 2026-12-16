@@ -8,7 +8,7 @@ export const messages = {
   clipboardReading: 'Reading the clipboard...',
   clipboardEmpty: 'The clipboard has no text or supported image',
   delegateUsage: (agent: string): string => `Usage: /${agent} <task>`,
-  delegateUnavailable: (agent: string): string => `/${agent} needs a Host on this machine; it runs the agent through the Host's shell`,
+  delegateUnavailable: (agent: string): string => `/${agent} needs a Linux or macOS Host on this machine; it runs the agent through the Host's shell`,
   imagesWithLocalCommand: 'Remove image attachments before running a local command',
   attachmentsUnsupported: (command: string): string => `/${command} does not accept attachments; remove them first`,
   imageChip: (index: number, name: string): string => `[Image #${String(index)}] ${name}`,
@@ -119,8 +119,9 @@ export const messages = {
   memoryRemoteHost: '/memory off and on edit the local Web profile, but this TUI is connected to a remote Host',
   memoryOff: 'Memory plugin unloaded: new sessions get no memory and nothing is learned. /memory on loads it again.',
   memoryOn: 'Memory plugin loads again. It learns from past sessions in the background; /memory shows its status.',
+  memoryProfileMissing: 'The Web profile has no memory entry to switch; the TUI adds it at start unless DSH_TUI_MEMORY=off',
+  memoryProfileBusy: 'The Web profile patch kept changing while it was being written; try again',
   memoryProfileLocked: 'The memory entry in the Web profile patch was edited by hand; change it there',
-  loopStoppedSteer: 'The user stopped /loop. Do not call loop_wakeup again; finish this run without booking another.',
   reconnecting: 'Host connection lost; reconnecting (a restarted host is picked up from its new URL)...',
   reconnectingSameUrl: 'Host connection lost; reconnecting...',
   reconnected: 'Reconnected to the host',
@@ -173,6 +174,8 @@ export const localized = {
   loopsStopped: (count: number): string => count === 1 ? 'Stopped 1 loop' : `Stopped ${String(count)} loops`,
   loopsResumed: (count: number): string =>
     `${count === 1 ? '1 loop runs' : `${String(count)} loops run`} in this session again. /loop lists them; /loop stop ends them.`,
+  loopsNotResumed: (count: number): string =>
+    `${count === 1 ? '1 loop' : `${String(count)} loops`} could not be resumed and stay${count === 1 ? 's' : ''} paused. /loop lists them; /loop stop <n> ends one.`,
   selectedModel: (provider: string, model: string, effort?: string): string =>
     `Model: ${provider}/${model}${effort === undefined ? '' : ` (reasoning: ${effort})`}`,
   imageAdded: (index: number, name: string): string => `Image #${String(index)} added: ${name}`,

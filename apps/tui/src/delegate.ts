@@ -4,13 +4,14 @@
  * The terminal sends the Session's model an instruction to write a self-contained prompt for the
  * agent and run it through `bin/dsh-delegate.sh` with its shell tool, so the agent's report lands
  * in the Session log and the model checks it before answering. The script runs on the Host, so
- * these commands exist only while the Host shares this machine.
+ * these commands exist only while the Host shares this machine, and not on Windows, whose Host
+ * shell is PowerShell.
  */
 
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** External agents the terminal can delegate to, each also the command name. */
@@ -33,12 +34,14 @@ export interface DelegateRequest {
   readonly task: string
   /** Absolute path of `dsh-delegate.sh`. */
   readonly script: string
-  /** Directory the agent works in: the terminal's working directory. */
+  /** Directory the agent works in: the Session's working directory. */
   readonly cwd: string
   /** Present when this terminal runs inside a Herdr pane. */
   readonly herdr: DelegateHerdr | undefined
   /** Absolute run directory the script creates; it keeps the prompt as `prompt.md`. */
   readonly runDir: string
+  /** Replaces the agent's default arguments when present; see {@link delegateAgentArgs}. */
+  readonly agentArgs?: string | undefined
 }
 
 /**
@@ -53,10 +56,11 @@ export function isDelegateAgent(name: string): name is DelegateAgent {
 /**
  * The delegation script shipped beside this module's package root.
  * @param moduleUrl - URL of the calling module; `src/` and the bundled `lib/` both sit one level below the root.
- * @returns the absolute script path, or undefined when the package does not include it.
+ * @param platform - operating system shared by the terminal and the Host.
+ * @returns the absolute script path, or undefined on Windows and when the package does not include it.
  */
-export function delegateScriptPath(moduleUrl: string = import.meta.url): string | undefined {
-  if (!moduleUrl.startsWith('file:')) return undefined
+export function delegateScriptPath(moduleUrl: string = import.meta.url, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform === 'win32' || !moduleUrl.startsWith('file:')) return undefined
   const path = join(dirname(fileURLToPath(moduleUrl)), '..', 'bin', 'dsh-delegate.sh')
   return existsSync(path) ? path : undefined
 }
@@ -72,6 +76,18 @@ export function delegateHerdr(env: NodeJS.ProcessEnv): DelegateHerdr | undefined
   const socket = env.HERDR_SOCKET_PATH
   if (env.HERDR_ENV !== '1' || !pane || !bin || !socket) return undefined
   return { pane, bin, socket }
+}
+
+/**
+ * The arguments that replace an agent's defaults, from `DSH_DELEGATE_<AGENT>_ARGS`.
+ * The Host's shell tool drops `DSH_*` variables, so the terminal reads its own environment and the
+ * instruction passes the value to the script.
+ * @param env - the terminal's environment.
+ * @param agent - the external agent.
+ * @returns the raw value, empty for no arguments at all, or undefined to keep the defaults.
+ */
+export function delegateAgentArgs(env: NodeJS.ProcessEnv, agent: DelegateAgent): string | undefined {
+  return env[`DSH_DELEGATE_${agent.toUpperCase()}_ARGS`]
 }
 
 /**
@@ -119,17 +135,20 @@ export function shellQuote(value: string): string {
 
 /**
  * The instruction the Session's model receives for one delegation command.
- * @param request - agent, subtask, script, working directory, and optional Herdr pane.
+ * @param request - agent, subtask, script, working directory, and optional Herdr pane and arguments.
  * @returns prompt text sent as an ordinary user message.
  */
 export function delegatePrompt(request: DelegateRequest): string {
-  const { agent, task, script, cwd, herdr, runDir } = request
+  const { agent, task, script, cwd, herdr, runDir, agentArgs } = request
   const promptFile = join(runDir, 'prompt.md')
+  // Named after the run, so a prompt that quotes a delegation command does not end the heredoc.
+  const terminator = `DSH_DELEGATE_PROMPT_${basename(runDir).replaceAll(/\W/gu, '_')}`
   const words = [
     'bash', shellQuote(script),
     '--agent', agent,
     '--cwd', shellQuote(cwd),
     '--run-dir', shellQuote(runDir),
+    ...(agentArgs === undefined ? [] : ['--agent-args', shellQuote(agentArgs)]),
     ...(herdr === undefined
       ? []
       : ['--herdr-pane', shellQuote(herdr.pane), '--herdr-bin', shellQuote(herdr.bin), '--herdr-socket', shellQuote(herdr.socket)]),
@@ -145,12 +164,12 @@ export function delegatePrompt(request: DelegateRequest): string {
     '',
     'Steps:',
     `1. Write a complete, self-contained prompt for ${agent}. It sees nothing of this conversation, only that prompt, so include: the goal; the working directory; the context you already have (relevant files, decisions, constraints, project rules); the expected deliverable; how to verify it; what it may change and what it must not touch. End the prompt by asking for a concise final report: what was done, files changed, verification run and its results, open issues. Write it in the language of the subtask.`,
-    '2. Start it with your shell tool as a background job (the default timeout is one hour; pass `--timeout <seconds>` for longer work):',
+    '2. Start it with your shell tool as a background job (the default timeout is one hour; pass `--timeout <seconds>` for longer work). The script and the agent write outside the working directory, so when your shell tool runs commands in a file sandbox, ask for full access on this call: set `sandbox_permissions` to `danger-full-access` and say in `justification` that I asked for this delegation:',
     '',
     '```sh',
-    `${words.join(' ')} <<'DSH_DELEGATE_PROMPT'`,
+    `${words.join(' ')} <<'${terminator}'`,
     '<your prompt>',
-    'DSH_DELEGATE_PROMPT',
+    terminator,
     '```',
     '',
     `   ${where} It saves your prompt as ${promptFile}; the output ends with the agent's final report and the run directory, which also holds result.md and run.log. A non-zero exit means the agent failed, timed out (124), or its tab was closed (125).`,

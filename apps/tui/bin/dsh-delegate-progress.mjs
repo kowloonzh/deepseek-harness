@@ -6,8 +6,8 @@
 //     --agent <agy|claude> --result FILE --events FILE
 //
 // Each input line is appended to --events unchanged. The final answer of the `result` event goes
-// to --result; when the stream has no result event, the lines that are not JSON go there instead,
-// so an agent whose arguments select plain text output still leaves its report. Progress goes to
+// to --result; when the stream has no result event, the lines that are not events go there instead,
+// so an agent whose arguments select another output format still leaves its report. Progress goes to
 // stdout. The exit status is 0 unless the arguments are wrong; the caller takes the agent's own.
 
 import { appendFileSync, writeFileSync } from 'node:fs'
@@ -122,13 +122,15 @@ for await (const raw of input) {
   let event
   try {
     event = JSON.parse(raw)
-  } catch {
-    // Not stream-json: the agent's arguments chose another output format, so pass the line on.
+  } catch (error) {
+    // Not JSON: the agent's arguments chose another output format, so the line passes on below.
+    void error
+  }
+  if (typeof event?.[agent === 'agy' ? 'event' : 'type'] !== 'string') {
     plain.push(raw)
     line(raw)
     continue
   }
-  if (event === null || typeof event !== 'object') continue
   if (agent === 'agy') agyEvent(event)
   else claudeEvent(event)
 }

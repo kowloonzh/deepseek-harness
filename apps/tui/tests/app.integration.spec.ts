@@ -517,7 +517,7 @@ describe('terminal prompt lifecycle', () => {
       input.write('/loop\r')
       // Listed in creation order: the loop runs later than the new task but keeps number 1.
       await expect.poll(frame).toContain('2. [schedule] every 5m · Scan mentions')
-      expect(frame()).toContain('1. [schedule] every 2h · CI watch')
+      expect(frame()).toContain('1. [loop] every 2h · CI watch')
 
       // /rename stores a user-owned title on the Host and shows it in the header at once.
       input.write('/rename\r')
@@ -549,9 +549,6 @@ describe('terminal prompt lifecycle', () => {
       await expect.poll(statuses).toEqual(['CI watch: paused', 'Scan mentions: active'])
 
       // Reopening the Session resumes it; a loop past its 7-day end is deleted instead.
-      const [paused] = (await sessionTasks()).filter(entry => entry.title === 'CI watch')
-      if (paused === undefined) throw new Error('paused loop missing')
-      await observer['context'].remote.schedule.edit({ id: paused.id, action: 'update', patch: { title: '/loop · every 2h · check CI' } })
       const expired = await observer.createSchedule({
         title: loopTitle('self-paced', 'old watch'),
         prompt: selfPacedRunText('old watch', Date.now() - 1000),
@@ -574,7 +571,7 @@ describe('terminal prompt lifecycle', () => {
       })
       try {
         await expect.poll(() => (reopened?.screenLines() ?? []).join('\n')).toContain('1 loop runs in this session again')
-        await expect.poll(statuses).toEqual(['/loop · every 2h · check CI: active', 'Scan mentions: active'])
+        await expect.poll(statuses).toEqual(['CI watch: active', 'Scan mentions: active'])
       } finally {
         reopenInput.write('\u0003/quit\r')
         await rerun
