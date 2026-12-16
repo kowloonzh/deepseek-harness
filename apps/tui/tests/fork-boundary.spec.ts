@@ -25,6 +25,12 @@ function upstreamRef(): string {
   }
   throw new Error('fork boundary needs an upstream master ref (upstream/master or origin/master)')
 }
+
+/** The upstream commit this branch starts from; upstream's own later or unreleased commits are not changes of the fork. */
+function upstreamBase(): string {
+  return execFileSync('git', ['merge-base', 'HEAD', upstreamRef()], { cwd: ROOT, encoding: 'utf8' }).trim()
+}
+
 const ALLOWED = [
   '.agents/goals/',
   '.github/workflows/dsh-tui-publish.yml',
@@ -39,7 +45,7 @@ const ALLOWED = [
 
 describe('TUI fork boundary', () => {
   it('changes only the isolated app and its explicit launcher integration points', () => {
-    const tracked = execFileSync('git', ['diff', '--name-only', upstreamRef(), '--'], { cwd: ROOT, encoding: 'utf8' })
+    const tracked = execFileSync('git', ['diff', '--name-only', upstreamBase(), '--'], { cwd: ROOT, encoding: 'utf8' })
     const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
     const files = [...new Set([...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean))].sort()
     const outside = files.filter(file => !ALLOWED.some(prefix => file === prefix || file.startsWith(prefix)))
