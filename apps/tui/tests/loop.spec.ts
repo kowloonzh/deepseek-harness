@@ -110,6 +110,7 @@ describe('self-paced runs', () => {
     const text = selfPacedRunText('watch the deploy', Date.parse('2026-12-14T03:00:00Z'))
     expect(text.startsWith('watch the deploy\n\n(This prompt runs in a /loop')).toBe(true)
     expect(text).toContain('loop_wakeup')
+    expect(text).toContain('A prompt that names no end keeps repeating')
     expect(text).toContain('The loop ends at 2026-12-14T03:00:00.000Z.)')
     expect(promptOfRunText(text)).toBe('watch the deploy')
     expect(promptOfRunText('plain')).toBe('plain')
