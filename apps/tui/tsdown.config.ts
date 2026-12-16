@@ -19,10 +19,15 @@ export default defineConfig([{
     onlyBundle: false,
   },
 }, {
-  // The Host plugins behind composer suggestions, the `/loop` wakeup tool, and memory, loaded by the Web
+  // The Host plugins behind composer suggestions, the `/loop` wakeup tool, memory, and `/swarm`, loaded by the Web
   // profile from these paths; their Host packages stay external and resolve from this package at
   // load time.
-  entry: { 'host/next-prompt': 'lib/types/host/next-prompt.js', 'host/loop': 'lib/types/host/loop.js', 'host/memory': 'lib/types/host/memory.js' },
+  entry: {
+    'host/next-prompt': 'lib/types/host/next-prompt.js',
+    'host/loop': 'lib/types/host/loop.js',
+    'host/memory': 'lib/types/host/memory.js',
+    'host/swarm': 'lib/types/host/swarm.js',
+  },
   outDir: 'lib',
   format: ['esm'],
   platform: 'node',

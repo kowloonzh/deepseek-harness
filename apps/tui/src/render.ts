@@ -1788,6 +1788,7 @@ function statusRow(
   // the permission mode live in `/status`; the running tool already has its own card and the status indicator.
   const segments: StatusSegment[] = [
     ...(model === undefined ? [] : [{ text: model, style: CYAN }]),
+    ...(state.swarm === true ? [{ text: 'swarm', style: YELLOW }] : []),
     { text: shortenHome(state.cwd), style: GREEN, shrinks: true },
     ...(context === undefined ? [] : [{ text: context, style: GREEN }]),
     ...(cache === undefined ? [] : [{ text: `cache ${String(cache)}%`, style: GREEN }]),
