@@ -10,7 +10,7 @@ import {
 } from './host.ts'
 import { TuiRemoteClient, type RemoteInteractionHandlers } from './remote.ts'
 import { MEMORY_ENV, OWNED_HOST_ENV } from './memory.ts'
-import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, isLoopbackUrl, LOOP_ENTRY, MEMORY_ENTRY, SUGGEST_ENV } from './suggest.ts'
+import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, isLoopbackUrl, LOOP_ENTRY, MEMORY_ENTRY, SUGGEST_ENV, SWARM_ENTRY } from './suggest.ts'
 
 /** Inputs supplied by the CLI launcher and overridable by tests. */
 export interface RunTuiOptions {
@@ -87,6 +87,7 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
     ensureSuggestions(options.env ?? process.env, configured)
     ensureLoopTool(options.env ?? process.env, configured)
     ensureMemory(options.env ?? process.env, configured)
+    ensureSwarm(options.env ?? process.env, configured)
     // The host starts and connects behind the first frame instead of in front of it.
     const connecting = (async () => {
       host = configured === undefined || configured.trim() === ''
@@ -213,6 +214,24 @@ function ensureMemory(env: NodeJS.ProcessEnv, configured: string | undefined): v
     ensureHostPluginEntry(MEMORY_ENTRY, plugin, undefined, env)
   } catch (error) {
     // The profile stays as it was; Sessions then run without memory.
+    void error
+  }
+}
+
+/**
+ * Keep the Web profile loading the `/swarm` plugin, for a Host on this machine. A failure only
+ * costs `/swarm`, so it never stops the TUI.
+ * @param env - launcher environment.
+ * @param configured - the DSH_URL in use, if any.
+ */
+function ensureSwarm(env: NodeJS.ProcessEnv, configured: string | undefined): void {
+  if (configured !== undefined && configured.trim() !== '' && !isLoopbackUrl(configured)) return
+  const plugin = bundledPluginPath(import.meta.url, SWARM_ENTRY)
+  if (plugin === undefined) return
+  try {
+    ensureHostPluginEntry(SWARM_ENTRY, plugin, undefined, env)
+  } catch (error) {
+    // The profile stays as it was; `/swarm` then reports that the Host has no plugin.
     void error
   }
 }

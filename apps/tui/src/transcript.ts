@@ -15,6 +15,7 @@ import { promptOfRunText, scheduledPrompts } from './loop.ts'
 import { NEXT_PROMPT_COMMAND } from './suggest.ts'
 import { LOOP_COMMAND } from './loop.ts'
 import { MEMORY_COMMAND } from './memory.ts'
+import { SWARM_COMMAND, SWARM_PROJECTION } from './swarm.ts'
 
 /** Leads a transcript line that a Host schedule delivered, such as a `/loop` run. */
 export const SCHEDULED_MARK = '⏰'
@@ -134,6 +135,8 @@ export interface TranscriptState {
   stats?: SessionStats | undefined
   context?: ContextStatus | undefined
   permission?: string | undefined
+  /** Whether swarm mode is on; undefined while the Host has no swarm plugin. */
+  swarm?: boolean | undefined
   retryAvailable?: boolean | undefined
   queue: QueuePrompt[]
   imageLimits?: ImageSubmissionLimits | undefined
@@ -244,6 +247,7 @@ function applyProjectionValues(state: TranscriptState, values: unknown): Transcr
   const breakdownValue = recordValue(values.contextBreakdown)
   const permissionValue = recordValue(values.permissions)
   const permission = permissionValue === undefined ? undefined : stringValue(permissionValue.currentValue)
+  const swarm = recordValue(values[SWARM_PROJECTION])?.on
   const retryAvailable = 'conversationContinuation' in (values as Record<string, unknown>)
     ? values.conversationContinuation !== null
     : undefined
@@ -274,6 +278,7 @@ function applyProjectionValues(state: TranscriptState, values: unknown): Transcr
         },
       }),
     ...(permission === undefined ? {} : { permission }),
+    ...(typeof swarm === 'boolean' ? { swarm } : {}),
     ...(retryAvailable === undefined ? {} : { retryAvailable }),
     queue,
   }
@@ -602,7 +607,7 @@ function boundaryAfter(
 }
 
 /** Command names whose runs the TUI makes for itself. */
-const INTERNAL_COMMANDS: ReadonlySet<string> = new Set([NEXT_PROMPT_COMMAND, LOOP_COMMAND, MEMORY_COMMAND])
+export const INTERNAL_COMMANDS: ReadonlySet<string> = new Set([NEXT_PROMPT_COMMAND, LOOP_COMMAND, MEMORY_COMMAND, SWARM_COMMAND])
 const HIDDEN_COMMANDS_KEPT = 16
 
 /** Remember the id of an internal command run, so its `command/done` can be left out. */

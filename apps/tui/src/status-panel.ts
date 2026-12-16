@@ -55,6 +55,7 @@ function statusRows(state: TranscriptState, terminal: TerminalSize): PanelRow[] 
     { label: labels.model, value: state.model === undefined ? '(default)' : `${state.model.provider}/${state.model.model}` },
     { label: labels.effort, value: state.model?.reasoningEffort ?? '(default)' },
     { label: labels.permission, value: state.permission ?? '(unknown)' },
+    ...(state.swarm === undefined ? [] : [{ label: labels.swarm, value: state.swarm ? 'on' : 'off' }]),
     { label: labels.state, value: state.running ? 'running' : 'idle' },
     { label: labels.terminal, value: `${String(terminal.columns)}x${String(terminal.rows)}` },
   ]

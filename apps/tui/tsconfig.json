@@ -34,6 +34,9 @@
       "path": "../../packages/core/session"
     },
     {
+      "path": "../../packages/core/system-prompt"
+    },
+    {
       "path": "../../packages/core/tools"
     },
     {
@@ -58,7 +61,13 @@
       "path": "../../packages/session/session-projection-cache"
     },
     {
+      "path": "../../packages/session/session-projection"
+    },
+    {
       "path": "../../packages/subagent/subagent"
+    },
+    {
+      "path": "../../packages/team/agent-team"
     },
     {
       "path": "../../packages/typert/registry"
