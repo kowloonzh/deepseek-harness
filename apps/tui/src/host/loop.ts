@@ -58,6 +58,7 @@ const DESCRIPTION = [
   `The next run delivers the same prompt to this session after delay_seconds, clamped to ${String(MIN_WAKEUP_SECONDS)}-${String(MAX_WAKEUP_SECONDS)}.`,
   'Pick the delay from what you are waiting for: a short one while something changes quickly, a long one while nothing is expected soon.',
   'Booking replaces any run already booked; stop: true cancels it and ends the loop.',
+  'A finished run is not a reason to stop: stop only when the end the prompt names has come, or when the user asks. A prompt that names no end keeps repeating.',
   'The loop ends 7 days after it started; after that nothing more is booked.',
 ].join(' ')
 
@@ -206,7 +207,7 @@ function registerWakeup(ctx: Context, inTurn: SessionQueue): void {
       prompt: { type: 'string', required: true, description: 'The loop prompt, exactly as this run received it, without the /loop note.' },
       delay_seconds: { type: 'integer', description: `Seconds until the next run, ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)}. Required unless stop is true.` },
       reason: { type: 'string', required: true, description: 'One short sentence on why this delay, or why the loop ends.' },
-      stop: { type: 'boolean', description: 'true ends the loop: nothing more is booked.' },
+      stop: { type: 'boolean', description: 'true ends the loop: nothing more is booked. Only when the end the prompt names has come, or the user asks to stop.' },
     },
     output: { schema: { type: 'json' }, render: renderValue },
     async execute(args, exec): Promise<WakeupResult> {
