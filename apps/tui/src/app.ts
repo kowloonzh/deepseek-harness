@@ -34,6 +34,7 @@ import {
   type NotificationMethod,
 } from './terminal-signals.ts'
 import { magpieProvider, readMagpieQuota, type QuotaWindow } from './quota.ts'
+import { describeSwarmBoard, parseSwarmArguments, SWARM_COMMAND, type SwarmBoard } from './swarm.ts'
 import { isLoopbackUrl, MEMORY_ENTRY, NEXT_PROMPT_COMMAND, setHostPluginDisabled, SUGGEST_ENV } from './suggest.ts'
 import { MEMORY_COMMAND, parseMemoryArguments, type MemoryStatus } from './memory.ts'
 import { exportTarget } from './export.ts'
@@ -69,6 +70,7 @@ import {
   applySessionState,
   applySummary,
   initialTranscript,
+  INTERNAL_COMMANDS,
   steerResend,
   type QueuePrompt,
   type TranscriptItem,
@@ -98,7 +100,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'memory', 'retry', 'export', 'agy', 'codex', 'claude', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'memory', 'swarm', 'retry', 'export', 'agy', 'codex', 'claude', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -118,6 +120,7 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   queue: 'Manage pending messages',
   loop: 'Repeat a prompt on an interval or at the model\'s pace; /loop lists, /loop stop ends',
   memory: 'Show memory status; run learns from past sessions now, note adds a note, off/on unloads or loads it',
+  swarm: 'Have subagents do this session\'s work while the model coordinates, until /swarm off; /swarm board shows them',
   retry: 'Continue the latest failed turn',
   export: 'Save this session as Markdown (or `zip` for the raw log) and show where',
   agy: 'Hand a subtask to agy; the model writes its prompt and reports the result',
@@ -1605,6 +1608,10 @@ export class TuiApp {
       await this.runMemory(line.slice(1 + 'memory'.length).trim())
       return
     }
+    if (name === 'swarm') {
+      await this.runSwarm(line.slice(1 + 'swarm'.length), this.state.sessionId)
+      return
+    }
     if (name === 'export') {
       await this.exportSession(line.slice(1 + 'export'.length).trim())
       return
@@ -1742,6 +1749,37 @@ export class TuiApp {
       if (execution.result.kind !== 'success') throw new Error(execution.result.text)
       const status = localized.memoryStatus(JSON.parse(execution.result.text ?? '{}') as MemoryStatus)
       this.addSystem(request.op === 'run' ? localized.memoryRunStarted(status) : request.op === 'note' ? localized.memoryNoted(status) : status)
+    } catch (error) {
+      this.addError(error)
+    }
+  }
+
+  /**
+   * `/swarm`: switch the Session's swarm mode, show its board, or turn the mode on and send a task.
+   * The task goes out only after the Host switched, so its turn runs with the coordinator instructions.
+   * @param args - text after `/swarm`.
+   * @param sessionId - the current Session.
+   */
+  private async runSwarm(args: string, sessionId: SessionId): Promise<void> {
+    const line = parseSwarmArguments(args)
+    const request = line.kind === 'task' ? 'on' : line.request
+    const images = line.kind === 'task' ? this.draftImages : []
+    const announce = this.state.swarm !== true
+    try {
+      const execution = await this.remote.command(sessionId, `/${SWARM_COMMAND} ${request}`)
+      if (execution === undefined) {
+        this.addSystem(messages.swarmUnavailable)
+        return
+      }
+      if (execution.result.kind !== 'success') throw new Error(execution.result.text)
+      if (line.kind === 'task') {
+        await this.remote.prompt(sessionId, buildPromptContent(line.task, images), QUEUE_MODE)
+        if (images.length > 0) this.draftImages = []
+        if (announce) this.setNotice(messages.swarmOnNotice)
+        return
+      }
+      if (request === 'board') this.addSystem(describeSwarmBoard(JSON.parse(execution.result.text ?? '') as SwarmBoard))
+      else this.addSystem(request === 'on' ? messages.swarmOn : messages.swarmOff)
     } catch (error) {
       this.addError(error)
     }
@@ -2207,7 +2245,7 @@ export class TuiApp {
       const merged = new Map(this.localSlashSuggestions().map(item => [item.name, item]))
       if (commands.status === 'fulfilled') {
         for (const command of commands.value) {
-          if (command.name === NEXT_PROMPT_COMMAND || command.name === LOOP_COMMAND || command.name === MEMORY_COMMAND) continue
+          if (INTERNAL_COMMANDS.has(command.name)) continue
           if (!merged.has(command.name)) {
             merged.set(command.name, {
               name: command.name,
@@ -3330,6 +3368,7 @@ const LOCAL_COMMAND_ARGUMENTS: Partial<Record<(typeof LOCAL_COMMANDS)[number], s
   rename: '<name>',
   loop: '[interval] <prompt> | stop [n]',
   memory: '[run | note <text> | off | on]',
+  swarm: '[<task> | board | off]',
   export: '[zip|path]',
   agy: '<task>',
   codex: '<task>',

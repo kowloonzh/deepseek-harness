@@ -31,6 +31,7 @@
     "lib/host/next-prompt.js",
     "lib/host/loop.js",
     "lib/host/memory.js",
+    "lib/host/swarm.js",
     "overlays",
     "LICENSE",
     "README.md"
