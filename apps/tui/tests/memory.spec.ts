@@ -1,8 +1,12 @@
 /** `/memory` argument and request parsing, and the profile switch behind `/memory off|on`. */
 
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { Config, memoryRoot } from '../src/host/memory.ts'
 import { parseMemoryArguments, parseMemoryCommandRequest } from '../src/memory.ts'
-import { MEMORY_ENTRY, entryBlock, isLoopbackUrl, withEntry, withEntryDisabled } from '../src/suggest.ts'
+import { MEMORY_ENTRY, entryBlock, isLoopbackUrl, setHostPluginDisabled, webProfilePatchPath, withEntry, withEntryDisabled } from '../src/suggest.ts'
 
 describe('parseMemoryArguments', () => {
   it('reads status, run, and note requests', () => {
@@ -67,5 +71,34 @@ describe('withEntryDisabled', () => {
   it('leaves a missing or hand-edited block alone', () => {
     expect(withEntryDisabled('plugins: []\n', MEMORY_ENTRY, true)).toBeUndefined()
     expect(withEntryDisabled(`${MEMORY_ENTRY.begin}\n- insert: []\n${MEMORY_ENTRY.end}\n`, MEMORY_ENTRY, true)).toBeUndefined()
+  })
+})
+
+describe('setHostPluginDisabled', () => {
+  it('says why an entry was not switched', () => {
+    const env = { DSH_HOME: mkdtempSync(join(tmpdir(), 'dsh-tui-memory-switch-')) }
+    const path = webProfilePatchPath(env)
+    try {
+      expect(setHostPluginDisabled(MEMORY_ENTRY, true, undefined, env)).toBe('missing')
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'plugins: []\n')
+      expect(setHostPluginDisabled(MEMORY_ENTRY, true, undefined, env)).toBe('missing')
+      writeFileSync(path, `${MEMORY_ENTRY.begin}\n- insert: []\n${MEMORY_ENTRY.end}\n`)
+      expect(setHostPluginDisabled(MEMORY_ENTRY, true, undefined, env)).toBe('edited')
+      writeFileSync(path, entryBlock('/opt/tui/host/memory.js', MEMORY_ENTRY))
+      expect(setHostPluginDisabled(MEMORY_ENTRY, true, undefined, env)).toBe('switched')
+      expect(readFileSync(path, 'utf8')).toContain('disabled: true')
+    } finally {
+      rmSync(env.DSH_HOME, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('memory folder setting', () => {
+  it('expands ~ and refuses a relative folder', () => {
+    expect(memoryRoot({ root: '~/memory/' })).toBe(join(homedir(), 'memory'))
+    expect(memoryRoot({}, { DSH_HOME: '~/dsh' })).toBe(join(homedir(), 'dsh', 'memory'))
+    expect(Config['~standard'].validate({ root: '~/memory' })).not.toHaveProperty('issues')
+    expect(Config['~standard'].validate({ root: 'memory' })).toHaveProperty('issues')
   })
 })

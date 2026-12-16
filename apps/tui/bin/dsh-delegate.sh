@@ -4,7 +4,8 @@
 # script through its shell tool, so the report lands in the Session log.
 #
 #   bash dsh-delegate.sh --agent <agy|codex|claude> [--cwd DIR] [--prompt-file FILE] [--run-dir DIR]
-#                        [--timeout SECS] [--herdr-pane ID] [--herdr-bin PATH] [--herdr-socket PATH]
+#                        [--timeout SECS] [--agent-args ARGS]
+#                        [--herdr-pane ID] [--herdr-bin PATH] [--herdr-socket PATH]
 #
 # The prompt comes from --prompt-file, or from stdin when that option is absent.
 #
@@ -27,8 +28,13 @@
 #   agy     -p --dangerously-skip-permissions
 #   claude  -p --dangerously-skip-permissions
 #   codex   exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check
-# DSH_DELEGATE_AGY_ARGS, DSH_DELEGATE_CLAUDE_ARGS, and DSH_DELEGATE_CODEX_ARGS replace the
-# arguments after the agent's mode flag (-p or exec), split on whitespace.
+# --agent-args replaces the arguments after the agent's mode flag (-p or exec); without it,
+# DSH_DELEGATE_AGY_ARGS, DSH_DELEGATE_CLAUDE_ARGS, or DSH_DELEGATE_CODEX_ARGS does. The value is
+# split on whitespace, with no quoting or expansion; an empty value means no arguments. The
+# Host's shell tool drops DSH_* variables, so the TUI passes its own value as --agent-args.
+#
+# The script writes outside the working directory, and the agent writes its own state under the
+# home directory, so both need a shell without a file sandbox. It runs with Bash 3.2 or later.
 #
 # Exit status: the agent's own status; 2 for usage errors; 124 on timeout; 125 when the Herdr
 # tab closed before the agent finished.
@@ -36,7 +42,7 @@
 set -uo pipefail
 
 usage() {
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"
 }
 
 die() {
@@ -52,20 +58,28 @@ timeout_secs=3600
 herdr_pane=''
 herdr_bin=''
 herdr_socket=''
+agent_args=''
+has_agent_args=''
 
 while (($# > 0)); do
   case "$1" in
-    --agent) agent="${2:-}"; shift 2 ;;
-    --cwd) cwd="${2:-}"; shift 2 ;;
-    --prompt-file) prompt_file="${2:-}"; shift 2 ;;
-    --run-dir) run_dir="${2:-}"; [[ -n "$run_dir" ]] || die '--run-dir takes a directory'; shift 2 ;;
-    --timeout) timeout_secs="${2:-}"; shift 2 ;;
-    --herdr-pane) herdr_pane="${2:-}"; shift 2 ;;
-    --herdr-bin) herdr_bin="${2:-}"; shift 2 ;;
-    --herdr-socket) herdr_socket="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
+    --agent|--cwd|--prompt-file|--run-dir|--timeout|--agent-args|--herdr-pane|--herdr-bin|--herdr-socket)
+      (($# > 1)) || die "$1 takes a value" ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
+  case "$1" in
+    --agent) agent="$2" ;;
+    --cwd) cwd="$2" ;;
+    --prompt-file) prompt_file="$2" ;;
+    --run-dir) run_dir="$2"; [[ -n "$run_dir" ]] || die '--run-dir takes a directory' ;;
+    --timeout) timeout_secs="$2" ;;
+    --agent-args) agent_args="$2"; has_agent_args=1 ;;
+    --herdr-pane) herdr_pane="$2" ;;
+    --herdr-bin) herdr_bin="$2" ;;
+    --herdr-socket) herdr_socket="$2" ;;
+  esac
+  shift 2
 done
 
 case "$agent" in
@@ -73,18 +87,18 @@ case "$agent" in
   '') die '--agent is required: agy, codex, or claude' ;;
   *) die "unsupported agent: $agent (agy, codex, or claude)" ;;
 esac
-[[ "$timeout_secs" =~ ^[0-9]+$ ]] && ((timeout_secs > 0)) || die '--timeout takes a positive number of seconds'
+[[ "$timeout_secs" =~ ^[1-9][0-9]*$ ]] || die '--timeout takes a positive number of seconds'
 [[ -d "$cwd" ]] || die "working directory does not exist: $cwd"
 cwd="$(cd "$cwd" && pwd)"
 command -v "$agent" >/dev/null 2>&1 || die "$agent is not on PATH" 127
 
 if [[ -n "$run_dir" ]]; then
   [[ ! -e "$run_dir" ]] || die "run directory already exists: $run_dir"
-  mkdir -p "$(dirname "$run_dir")" && mkdir -m 700 "$run_dir" || die "cannot create run directory $run_dir" 1
+  mkdir -p "$(dirname "$run_dir")" && mkdir -m 700 "$run_dir" || die "cannot create run directory $run_dir; in a file sandbox, run this command with full access" 1
   run_dir="$(cd "$run_dir" && pwd)"
 else
   state_root="${XDG_STATE_HOME:-$HOME/.local/state}/dsh-delegate"
-  mkdir -p "$state_root" && chmod 700 "$state_root" || die "cannot create $state_root" 1
+  mkdir -p "$state_root" && chmod 700 "$state_root" || die "cannot create $state_root; in a file sandbox, run this command with full access" 1
   run_dir="$(mktemp -d "$state_root/$(date +%Y%m%d-%H%M%S)-$agent-XXXXXX")" || die "cannot create a run directory under $state_root" 1
 fi
 
@@ -105,27 +119,47 @@ progress_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dsh-delegate-prog
 node_path=''
 [[ -f "$progress_script" ]] && node_path="$(command -v node || true)"
 q() { printf '%q' "$1"; }
+
+if [[ -z "$has_agent_args" ]]; then
+  case "$agent" in
+    agy) agent_args="${DSH_DELEGATE_AGY_ARGS---dangerously-skip-permissions}" ;;
+    claude) agent_args="${DSH_DELEGATE_CLAUDE_ARGS---dangerously-skip-permissions}" ;;
+    codex) agent_args="${DSH_DELEGATE_CODEX_ARGS---dangerously-bypass-approvals-and-sandbox --skip-git-repo-check}" ;;
+  esac
+fi
+args_source=''
+# read returns non-zero at the end of input, after filling the array.
+IFS=$' \t\n' read -r -d '' -a agent_words <<<"$agent_args" || true
+for word in ${agent_words[@]+"${agent_words[@]}"}; do
+  args_source+="${args_source:+ }$(q "$word")"
+done
+
+# Linux refuses a single argument of 128 KiB, so a longer prompt stays in its file.
+prompt_source='"$(cat "$run_dir/prompt.md")"'
+if (($(wc -c <"$run_dir/prompt.md") > 120000)); then
+  prompt_source="$(q "Read the whole file $run_dir/prompt.md first. It is your complete task, too long to pass here; carry it out.")"
+fi
+
 {
   printf '#!/usr/bin/env bash\n'
   printf 'cd %s || exit 1\n' "$(q "$cwd")"
   printf 'run_dir=%s\n' "$(q "$run_dir")"
+  printf 'ps -o pgid= -p "$$" | tr -d " " >"$run_dir/pgid"\n'
+  printf 'args=(%s)\n' "$args_source"
   case "$agent" in
     claude|agy)
-      env_name="DSH_DELEGATE_$(printf '%s' "$agent" | tr '[:lower:]' '[:upper:]')_ARGS"
-      printf 'args=(%s)\n' "${!env_name:---dangerously-skip-permissions}"
       if [[ -n "$node_path" ]]; then
         stream=(--output-format stream-json)
         [[ "$agent" == claude ]] && stream+=(--verbose)
-        printf '%s -p "$(cat "$run_dir/prompt.md")" %s "${args[@]}" </dev/null 2>"$run_dir/run.log"' "$(q "$agent_path")" "${stream[*]}"
+        printf '%s -p %s %s "${args[@]}" </dev/null 2>"$run_dir/run.log"' "$(q "$agent_path")" "$prompt_source" "${stream[*]}"
         printf ' | %s %s --agent %s --result "$run_dir/result.md" --events "$run_dir/events.jsonl"' \
           "$(q "$node_path")" "$(q "$progress_script")" "$agent"
         printf ' | tee "$run_dir/progress.log"\n'
       else
-        printf '%s -p "$(cat "$run_dir/prompt.md")" "${args[@]}" </dev/null 2>"$run_dir/run.log" | tee "$run_dir/result.md"\n' "$(q "$agent_path")"
+        printf '%s -p %s "${args[@]}" </dev/null 2>"$run_dir/run.log" | tee "$run_dir/result.md"\n' "$(q "$agent_path")" "$prompt_source"
       fi
       ;;
     codex)
-      printf 'args=(%s)\n' "${DSH_DELEGATE_CODEX_ARGS:---dangerously-bypass-approvals-and-sandbox --skip-git-repo-check}"
       printf '%s exec "${args[@]}" -C %s -o "$run_dir/result.md" - <"$run_dir/prompt.md" 2>&1 | tee "$run_dir/run.log"\n' "$(q "$agent_path")" "$(q "$cwd")"
       ;;
   esac
@@ -156,8 +190,28 @@ herdr_cmd() {
   fi
 }
 
+# Whether the process group of the tab's run.sh, which holds the agent and its children, is alive.
+tab_run_alive() {
+  [[ -s "$run_dir/pgid" ]] && kill -0 -- "-$(cat "$run_dir/pgid")" 2>/dev/null
+}
+
+# Close the tab, and stop the agent directly when that did not.
+stop_tab_run() {
+  local waited=0
+  herdr_cmd pane close "$1" >/dev/null 2>&1
+  while tab_run_alive && ((waited < 10)); do
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  tab_run_alive || return 0
+  kill -TERM -- "-$(cat "$run_dir/pgid")" 2>/dev/null
+  sleep 2
+  tab_run_alive && kill -KILL -- "-$(cat "$run_dir/pgid")" 2>/dev/null
+  return 0
+}
+
 run_in_herdr() {
-  local workspace created pane deadline
+  local workspace created pane deadline state unreachable=0
   workspace="$(herdr_cmd pane get "$herdr_pane" 2>/dev/null | sed -n 's/.*"workspace_id":"\([^"]*\)".*/\1/p' | head -n 1)"
   created="$(herdr_cmd tab create ${workspace:+--workspace "$workspace"} --cwd "$cwd" --label "$agent:$(basename "$cwd")" --no-focus 2>&1)" || {
     printf 'dsh-delegate: Herdr tab create failed, running headless: %s\n' "$created" >&2
@@ -177,20 +231,33 @@ run_in_herdr() {
     return 1
   }
   # Closing the pane stops the agent when this script is cancelled.
-  trap 'herdr_cmd pane close "$pane" >/dev/null 2>&1; exit 130' INT TERM HUP
+  trap 'stop_tab_run "$pane"; exit 130' INT TERM HUP
   printf 'dsh-delegate: %s is running in a new Herdr tab (pane %s)\n' "$agent" "$pane"
   deadline=$((SECONDS + timeout_secs))
   while [[ ! -s "$run_dir/exit-code" ]]; do
     if ((SECONDS >= deadline)); then
-      herdr_cmd pane close "$pane" >/dev/null 2>&1
+      stop_tab_run "$pane"
       report 124
-      die "timed out after ${timeout_secs}s; the tab was closed" 124
+      die "timed out after ${timeout_secs}s; the agent was stopped" 124
     fi
-    if ! herdr_cmd pane get "$pane" >/dev/null 2>&1; then
+    if state="$(herdr_cmd pane get "$pane" 2>&1)"; then
+      unreachable=0
+    elif [[ "$state" == *'"pane_not_found"'* ]]; then
       sleep 1
       [[ -s "$run_dir/exit-code" ]] && break
+      stop_tab_run "$pane"
       report 125
       die "the Herdr tab of $agent (pane $pane) closed before it finished" 125
+    elif tab_run_alive; then
+      # Herdr did not answer, but the agent is still at work.
+      unreachable=0
+    else
+      unreachable=$((unreachable + 1))
+      if ((unreachable >= 5)); then
+        [[ -s "$run_dir/exit-code" ]] && break
+        report 125
+        die "Herdr stopped answering and $agent is not running: $state" 125
+      fi
     fi
     sleep 2
   done
@@ -210,9 +277,17 @@ if [[ -n "$herdr_pane" ]]; then
 fi
 
 printf 'dsh-delegate: %s is running headless in %s\n' "$agent" "$cwd"
-# Its own process group, so a timeout or an interrupt also stops the agent's children.
-setsid bash "$run_dir/run.sh" >/dev/null 2>&1 </dev/null &
-runner=$!
+# Its own process group, so a timeout or an interrupt also stops the agent's children. Job
+# control gives a background job that where setsid is missing, as on macOS.
+if command -v setsid >/dev/null 2>&1; then
+  setsid bash "$run_dir/run.sh" >/dev/null 2>&1 </dev/null &
+  runner=$!
+else
+  set -m
+  bash "$run_dir/run.sh" >/dev/null 2>&1 </dev/null &
+  runner=$!
+  set +m
+fi
 stop_runner() {
   local waited=0
   kill -TERM -- "-$runner" 2>/dev/null

@@ -7,8 +7,8 @@
  *   /export <path>       either one at that path; a `.zip` name picks the ZIP
  */
 
-import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { dshHome, expandHome } from './home.ts'
 
 /** What `/export` writes and where. */
 export interface ExportTarget {
@@ -43,10 +43,5 @@ export function exportTarget(args: string, sessionId: string, cwd: string, env: 
  * @returns the absolute directory.
  */
 export function exportDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.DSH_HOME !== undefined && env.DSH_HOME !== '' ? env.DSH_HOME : join(homedir(), '.dsh')
-  return join(home, 'exports')
-}
-
-function expandHome(path: string): string {
-  return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path
+  return join(dshHome(env), 'exports')
 }

@@ -7,8 +7,8 @@
  * starts work through the command.
  */
 
-import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { dshHome } from './home.ts'
 
 /** The Host command behind `/memory`; the TUI hides it from menus and the transcript. */
 export const MEMORY_COMMAND = 'tui-memory'
@@ -101,6 +101,5 @@ export function parseMemoryCommandRequest(text: string): MemoryCommandRequest | 
  * @returns the absolute folder.
  */
 export function defaultMemoryRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.DSH_HOME !== undefined && env.DSH_HOME !== '' ? env.DSH_HOME : join(homedir(), '.dsh')
-  return join(home, 'memory')
+  return join(dshHome(env), 'memory')
 }

@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
@@ -36,6 +36,7 @@ import type { SessionHeader, SessionId, TurnEndReason } from '@deepseek-ai/dsh-s
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { expandHome } from '../home.ts'
 import {
   MEMORY_COMMAND,
   OWNED_HOST_ENV,
@@ -75,15 +76,16 @@ import {
   readFailure,
   readStage1,
   recordFailure,
-  restoreBaseline,
+  readJson,
+  restoreStaged,
   trimBlocks,
   redactSecrets,
   selectForConsolidation,
   sessionFileName,
   stagedDiff,
+  stagedTree,
   summaryFileName,
   syncInputs,
-  unstage,
   writeNote,
   writeStage1,
   writeWhole,
@@ -276,8 +278,14 @@ export const Config = {
         }
         return item as readonly string[]
       }
+      const folder = (key: 'root'): string | undefined => {
+        const item = text(key)
+        // A relative folder would depend on where the Host was started.
+        if (item !== undefined && !isAbsolute(expandHome(item))) issues.push({ message: 'expected an absolute folder or one under ~', path: [key] })
+        return item
+      }
       const config: Config = {
-        root: text('root'),
+        root: folder('root'),
         injectSummary: flag('injectSummary'),
         background: flag('background'),
         extractProvider: text('extractProvider'),
@@ -328,8 +336,11 @@ export const Config = {
  * @returns the absolute folder.
  */
 export function memoryRoot(config: Pick<Config, 'root'>, env: NodeJS.ProcessEnv = process.env): string {
-  return config.root ?? defaultMemoryRoot(env)
+  return config.root === undefined ? defaultMemoryRoot(env) : resolve(expandHome(config.root))
 }
+
+/** What the consolidation Agent writes; its other files are inputs. */
+const AGENT_FILES = ['MEMORY.md', 'memory_summary.md', 'skills'] as const
 
 /** A model route. */
 interface Route {
@@ -345,8 +356,6 @@ interface ModelReply {
 
 /** An extraction whose reply came back but held no usable JSON object; the reply is kept for diagnosis. */
 class ExtractionFailure extends Error {
-  /** Last Session activity the attempt read. */
-  readonly sourceUpdatedAt: number
   /** The reply, secrets redacted. */
   readonly reply: string
   /** How the model ended the reply. */
@@ -356,10 +365,9 @@ class ExtractionFailure extends Error {
    * @param message - what failed.
    * @param reply - the unusable reply.
    */
-  constructor(message: string, reply: Pick<ExtractionFailure, 'sourceUpdatedAt' | 'finishReason'> & { readonly text: string }) {
+  constructor(message: string, reply: Pick<ExtractionFailure, 'finishReason'> & { readonly text: string }) {
     super(message)
     this.name = 'ExtractionFailure'
-    this.sourceUpdatedAt = reply.sourceUpdatedAt
     this.reply = reply.text
     this.finishReason = reply.finishReason
   }
@@ -412,24 +420,28 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
   let summaryCache: { readonly mtimeMs: number; readonly text: string } | undefined
 
   const prepare = (): Promise<void> => {
-    ready ??= ensureMemoryRoot(paths, config.codexRoot === '' ? undefined : config.codexRoot).then((imported) => {
+    ready ??= ensureMemoryRoot(paths, config.codexRoot === '' ? undefined : expandHome(config.codexRoot)).then((imported) => {
       if (imported) ctx.logger.info(`tui-memory: imported codex memories from ${config.codexRoot}`)
+    }).catch((error: unknown) => {
+      // The next request tries again: git or the disk may be back by then.
+      ready = undefined
+      throw error
     })
     return ready
   }
 
+  /** The summary new Sessions get; a file without its `v1` first line counts as none. */
   const readSummary = async (): Promise<string | undefined> => {
     let text: string
     try {
       const { mtimeMs } = await stat(paths.summary)
-      if (summaryCache?.mtimeMs === mtimeMs) return summaryCache.text
-      text = await readFile(paths.summary, 'utf8')
+      text = summaryCache?.mtimeMs === mtimeMs ? summaryCache.text : await readFile(paths.summary, 'utf8')
       summaryCache = { mtimeMs, text }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
     }
-    return text
+    return text.split('\n')[0]?.trim() === 'v1' ? text : undefined
   }
 
   if (config.injectSummary) {
@@ -445,7 +457,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
         ctx.logger.warn(`tui-memory: cannot read ${paths.summary}: ${String(error)}`)
         return decision
       }
-      if (summary === undefined || summary.trim() === '') return decision
+      if (summary === undefined) return decision
       const text = readPathText(root, boundSummary(summary, config.maxSummaryChars))
       return {
         ...decision,
@@ -539,17 +551,40 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
   }
 
   type Leased<T> = { readonly held: false } | { readonly held: true; readonly value: T }
-  const withLease = async <T>(path: string, work: (signal: AbortSignal) => Promise<T>): Promise<Leased<T>> => {
+  interface HeldLease {
+    /** Aborts when the plugin unloads or another Host took the lease over. */
+    readonly signal: AbortSignal
+    /** @returns whether this Host still has the lease; asked before shared files are changed. */
+    holds(): Promise<boolean>
+    /** Throws unless the work may go on. */
+    check(): Promise<void>
+  }
+  /** Run work under a lease; work that lost it to another Host ends as not held. */
+  const withLease = async <T>(path: string, work: (lease: HeldLease) => Promise<T>): Promise<Leased<T>> => {
     const lease: Lease | undefined = await acquireLease(path, hostId, config.leaseTtlMs)
     if (lease === undefined) return { held: false }
     const lost = new AbortController()
+    const state = { takenOver: false }
+    const signal = AbortSignal.any([lifetime.signal, lost.signal])
+    const holds = async (): Promise<boolean> => {
+      if (state.takenOver) return false
+      if (await lease.renew()) return true
+      state.takenOver = true
+      lost.abort(new Error('the lease was taken over'))
+      return false
+    }
+    const check = async (): Promise<void> => {
+      await holds()
+      signal.throwIfAborted()
+    }
     const timer = setInterval(() => {
-      lease.renew().then((kept) => { if (!kept) lost.abort(new Error('the lease was taken over')) }, (error: unknown) => {
-        lost.abort(error)
-      })
+      holds().catch((error: unknown) => { lost.abort(error) })
     }, Math.max(1_000, Math.floor(config.leaseTtlMs / 3)))
     try {
-      return { held: true, value: await work(AbortSignal.any([lifetime.signal, lost.signal])) }
+      return { held: true, value: await work({ signal, holds, check }) }
+    } catch (error) {
+      if (state.takenOver && !lifetime.signal.aborted) return { held: false }
+      throw error
     } finally {
       clearInterval(timer)
       await lease.release()
@@ -558,7 +593,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
 
   const extractOne = async (candidate: Candidate, route: Route, signal: AbortSignal): Promise<'stored' | 'empty' | 'skipped'> => {
     const { header } = candidate
-    const outcome = await withLease(join(paths.claims, `${sessionFileName(header.id)}.json`), async (leaseSignal) => {
+    const outcome = await withLease(join(paths.claims, `${sessionFileName(header.id)}.json`), async (lease) => {
       // Another Host may have finished this Session while the lease was free.
       const existing = await readStage1(paths, header.id)
       if (existing !== undefined && existing.sourceUpdatedAt >= candidate.updatedAt) return 'skipped' as const
@@ -568,11 +603,11 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       const title = (await ctx.sessionQuery.readTitle(header.id).catch(() => undefined))?.title
       let output = { rawMemory: '', summary: '', slug: '' }
       if (transcript.length >= config.minTranscriptChars) {
-        const timeout = AbortSignal.any([signal, leaseSignal, AbortSignal.timeout(config.extractTimeoutMs)])
+        const timeout = AbortSignal.any([signal, lease.signal, AbortSignal.timeout(config.extractTimeoutMs)])
         const reply = await callModel(route, extractionInput({ id: header.id, cwd: header.cwd, title }, redactSecrets(transcript)), timeout)
         const parsed = parseExtractionOutput(reply.text)
         if (parsed === undefined) {
-          throw new ExtractionFailure('the extraction model did not return the JSON object', { sourceUpdatedAt: updatedAt, text: redactSecrets(reply.text), finishReason: reply.finishReason })
+          throw new ExtractionFailure('the extraction model did not return the JSON object', { text: redactSecrets(reply.text), finishReason: reply.finishReason })
         }
         output = parsed
       }
@@ -588,6 +623,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
         usageCount: existing?.usageCount ?? 0,
         lastUsage: existing?.lastUsage ?? null,
       }
+      await lease.check()
       await writeStage1(paths, record)
       await clearFailure(paths, header.id)
       return record.rawMemory === '' ? 'empty' as const : 'stored' as const
@@ -639,7 +675,8 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
           const failure = await recordFailure(paths, {
             sessionId: candidate.header.id,
             error: message,
-            sourceUpdatedAt: error instanceof ExtractionFailure ? error.sourceUpdatedAt : candidate.updatedAt,
+            // The same clock for every kind of failure, so attempts add up until the Session has new activity.
+            sourceUpdatedAt: candidate.updatedAt,
             reply: error instanceof ExtractionFailure ? error.reply : undefined,
             finishReason: error instanceof ExtractionFailure ? error.finishReason : undefined,
           }, Date.now())
@@ -657,6 +694,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
   }
 
   const runConsolidationAgent = async (task: string, signal: AbortSignal): Promise<void> => {
+    signal.throwIfAborted()
     // An Agent created here records no model selection, so it needs an explicit route.
     const route: AgentOptions | undefined = config.consolidateProvider !== undefined && config.consolidateModel !== undefined
       ? { provider: config.consolidateProvider, model: config.consolidateModel }
@@ -684,6 +722,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
         signal.addEventListener('abort', stop, { once: true })
         const timer = setTimeout(stop, config.consolidationTimeoutMs)
         try {
+          signal.throwIfAborted()
           agent.followup(createUserMessage({
             content: [{ type: 'text', text: task }],
             source: { kind: 'user' },
@@ -715,35 +754,40 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
 
   /**
    * Condense the last blocks of MEMORY.md when it is over its bound and no trim started within the interval.
-   * Runs only on a folder that matches its baseline, so a failed trim can put the baseline back.
+   * Runs only on a folder that matches its baseline, which a failed trim puts back.
    */
-  const trim = async (now: number, signal: AbortSignal): Promise<MemoryPassReport | undefined> => {
+  const trim = async (now: number, lease: HeldLease): Promise<MemoryPassReport | undefined> => {
     const handbook = await readFile(paths.handbook, 'utf8').catch(() => '')
     const size = Buffer.byteLength(handbook)
     if (size <= config.memoryBytes || (await readSummary()) === undefined) return undefined
-    const last = await readFile(paths.trimReport, 'utf8').then(text => (JSON.parse(text) as { readonly at: number }).at, () => 0)
+    const last = (await readJson<{ readonly at: number }>(paths.trimReport))?.at ?? 0
     if (now - last < config.trimIntervalHours * 3_600_000) return undefined
-    await writeWhole(paths.trimReport, `${JSON.stringify({ at: now })}\n`)
     const target = Math.max(config.memoryBytes, size - config.trimStepBytes)
     const blocks = trimBlocks(handbookBlocks(handbook), size - target)
-    if (blocks.length === 0) return undefined
+    if (blocks.length === 0) {
+      const detail = `nothing new; MEMORY.md has ${String(size)} bytes, over ${String(config.memoryBytes)}, but no "# Task Group:" block to trim`
+      return { at: Date.now(), outcome: 'ok', detail }
+    }
+    await lease.check()
+    await writeWhole(paths.trimReport, `${JSON.stringify({ at: now })}\n`)
+    const tree = await stagedTree(root)
     try {
-      await runConsolidationAgent(trimTask(root, size, target, blocks), signal)
-      const summary = await readSummary()
-      if (summary?.split('\n')[0]?.trim() !== 'v1') throw new Error('memory_summary.md is missing or does not start with v1')
+      await runConsolidationAgent(trimTask(root, size, target, blocks), lease.signal)
+      if ((await readSummary()) === undefined) throw new Error('memory_summary.md is missing or does not start with v1')
       const after = Buffer.byteLength(await readFile(paths.handbook, 'utf8').catch(() => ''))
       if (after >= size) throw new Error(`the trim agent left MEMORY.md at ${String(after)} bytes (was ${String(size)})`)
-      await commitBaseline(root, `Trim MEMORY.md (${String(size)} -> ${String(after)} bytes)`)
+      await lease.check()
+      await commitBaseline(root, tree, AGENT_FILES, `Trim MEMORY.md (${String(size)} -> ${String(after)} bytes)`)
       const over = after > config.memoryBytes ? `; still over ${String(config.memoryBytes)}, the next trim is due in ${String(config.trimIntervalHours)}h` : ''
       return { at: Date.now(), outcome: 'ok', detail: `trimmed MEMORY.md from ${String(size)} to ${String(after)} bytes${over}` }
     } catch (error) {
-      await restoreBaseline(root, ['MEMORY.md', 'memory_summary.md', 'skills'])
+      if (await lease.holds()) await restoreStaged(root, tree, AGENT_FILES)
       throw error
     }
   }
 
   const consolidate = async (): Promise<MemoryPassReport> => {
-    const outcome = await withLease(paths.phase2Lock, async (signal) => {
+    const outcome = await withLease(paths.phase2Lock, async (lease) => {
       const now = Date.now()
       const usage = await drainUsage(paths)
       const records = await readAllStage1(paths)
@@ -752,14 +796,17 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
         if (read === undefined) return record
         return { ...record, usageCount: record.usageCount + read.count, lastUsage: Math.max(record.lastUsage ?? 0, read.last) }
       })
+      await lease.check()
       for (const [index, record] of updated.entries()) if (record !== records[index]) await writeStage1(paths, record)
       const selected = selectForConsolidation(updated, { maxMemories: config.maxMemories, maxUnusedDays: config.maxUnusedDays }, now)
+      await lease.check()
       await syncInputs(paths, selected)
       const diff = await stagedDiff(root)
       if (diff === '') {
-        const trimmed = await trim(now, signal)
+        const trimmed = await trim(now, lease)
         return trimmed ?? { at: Date.now(), outcome: 'ok' as const, detail: `nothing new; ${String(selected.length)} Sessions in memory` }
       }
+      const tree = await stagedTree(root)
       const mode = (await readSummary()) === undefined ? 'init' as const : 'incremental' as const
       const shown = diff.length <= config.maxDiffChars
         ? diff
@@ -767,17 +814,20 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
       await writeWhole(paths.diff, shown)
       try {
         const before = await memoryText()
-        await runConsolidationAgent(consolidationTask(root, mode, config.summaryBytes, config.memoryBytes), signal)
-        const summary = await readSummary()
-        if (summary?.split('\n')[0]?.trim() !== 'v1') throw new Error('memory_summary.md is missing or does not start with v1')
+        await runConsolidationAgent(consolidationTask(root, mode, config.summaryBytes, config.memoryBytes), lease.signal)
+        if ((await readSummary()) === undefined) throw new Error('memory_summary.md is missing or does not start with v1')
         if (await memoryText() === before) throw new Error('the consolidation agent changed neither MEMORY.md nor memory_summary.md')
+        await lease.check()
       } catch (error) {
-        await unstage(root)
+        // The inputs stay changed, so the next pass tries again from the same memory.
+        if (await lease.holds()) {
+          await restoreStaged(root, tree, AGENT_FILES)
+          await rm(paths.diff, { force: true })
+        }
         throw error
-      } finally {
-        await rm(paths.diff, { force: true })
       }
-      await commitBaseline(root, `Consolidate ${String(selected.length)} Sessions (${mode})`)
+      await rm(paths.diff, { force: true })
+      await commitBaseline(root, tree, AGENT_FILES, `Consolidate ${String(selected.length)} Sessions (${mode})`)
       return { at: Date.now(), outcome: 'ok' as const, detail: `consolidated ${String(selected.length)} Sessions (${mode})` }
     })
     const report: MemoryPassReport = outcome.held
@@ -811,8 +861,7 @@ export function apply(ctx: Context, config: Config = DEFAULTS): void {
   const status = async (): Promise<MemoryStatus> => {
     await prepare()
     const records = await readAllStage1(paths)
-    const consolidation = await readFile(paths.phase2Report, 'utf8')
-      .then(text => JSON.parse(text) as MemoryPassReport, () => undefined)
+    const consolidation = await readJson<MemoryPassReport>(paths.phase2Report)
     const holder = await leaseHolder(paths.phase2Lock, Date.now())
     const raw = await readFile(paths.rawMemories, 'utf8').catch(() => '')
     return {

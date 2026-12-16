@@ -10,9 +10,9 @@
  */
 
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dshHome } from './home.ts'
 
 /** The Host command that returns a suggestion; the TUI hides it from menus and the transcript. */
 export const NEXT_PROMPT_COMMAND = 'tui-next-prompt'
@@ -101,8 +101,7 @@ export function bundledPluginPath(moduleUrl: string = import.meta.url, entry: Ho
  * @returns the absolute patch path.
  */
 export function webProfilePatchPath(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.DSH_HOME !== undefined && env.DSH_HOME !== '' ? env.DSH_HOME : join(homedir(), '.dsh')
-  return join(home, 'profiles', 'web', 'cordis.patch.yml')
+  return join(dshHome(env), 'profiles', 'web', 'cordis.patch.yml')
 }
 
 /**
@@ -186,27 +185,33 @@ export function withEntryDisabled(text: string, entry: HostPluginEntry, disabled
 }
 
 /**
+ * What switching a plugin's entry did: `missing` without a profile patch or an entry in it,
+ * `edited` when the entry was changed by hand, `busy` when other writers kept changing the patch.
+ */
+export type SwitchOutcome = 'switched' | 'missing' | 'edited' | 'busy'
+
+/**
  * Disable or enable a plugin's entry in the Web profile patch; the live patch reload unloads or
- * loads the plugin in a running Host.
+ * loads the plugin in a running Host. File errors are thrown.
  * @param entry - the plugin.
  * @param disabled - whether the entry should be disabled.
  * @param patchPath - the profile patch; defaults to the Web profile's under `env`.
  * @param env - environment holding an optional `DSH_HOME`.
- * @returns whether the patch now says so; false when the block is missing or was edited by hand.
+ * @returns what was done.
  */
 export function setHostPluginDisabled(
   entry: HostPluginEntry,
   disabled: boolean,
   patchPath?: string,
   env: NodeJS.ProcessEnv = process.env,
-): boolean {
+): SwitchOutcome {
   patchPath ??= webProfilePatchPath(env)
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const before = readText(patchPath)
-    if (before === undefined) return false
+    if (before === undefined || !before.split('\n').includes(entry.begin)) return 'missing'
     const text = withEntryDisabled(before, entry, disabled)
-    if (text === undefined) return false
-    if (text === before) return true
+    if (text === undefined) return 'edited'
+    if (text === before) return 'switched'
     const temporary = `${patchPath}.${String(process.pid)}.tui-tmp`
     writeFileSync(temporary, text, { mode: statSync(patchPath).mode & 0o777 })
     if (readText(patchPath) !== before) {
@@ -214,9 +219,9 @@ export function setHostPluginDisabled(
       continue
     }
     renameSync(temporary, patchPath)
-    return true
+    return 'switched'
   }
-  return false
+  return 'busy'
 }
 
 /**

@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import { describe, expect, it } from 'vitest'
 import { launchWebScaffold } from '../../web/tests/scaffold.ts'
 import { LOOP_ENTRY, entryBlock } from '../src/suggest.ts'
 import type { CommandExecution } from '@deepseek-ai/dsh-commands'
-import { LOOP_COMMAND, LOOP_LIFETIME_MS, fixedLoopRequest, loopEndsAt, promptOfRunText, selfPacedRunText } from '../src/loop.ts'
+import {
+  LOOP_COMMAND, LOOP_LIFETIME_MS, LOOP_STOPPED_STEER, fixedLoopRequest, loopEndsAt, loopTitle, promptOfRunText, selfPacedRunText,
+} from '../src/loop.ts'
 import type { LoopCommandRequest } from '../src/loop.ts'
 
 describe('loop_wakeup Host plugin', () => {
@@ -110,13 +113,53 @@ describe('loop_wakeup Host plugin', () => {
 
       const created = await run({ op: 'create', request: fixedLoopRequest('check the build', 300, sessionId, Date.now()) })
       expect(created?.result.kind).toBe('success')
-      expect((await run({ op: 'pause', owned: [], running: false }))?.result.kind).toBe('success')
+      expect((await run({ op: 'pause', owned: [] }))?.result.kind).toBe('success')
       expect((await tasks()).map(entry => entry.status)).toEqual(['paused'])
-      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ kind: 'success', text: '1' })
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ kind: 'success', text: '{"running":1,"failed":0}' })
       expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
       expect((await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) }))?.result.kind).toBe('success')
       expect(await tasks()).toEqual([])
       expect(notices.filter(text => text.includes('[SCHEDULE CHANGE]'))).toEqual([])
+
+      // Schedule refuses to resume a one-shot task whose time passed while it was paused.
+      const overdue = await ctx.schedule.create({
+        title: loopTitle('self-paced', 'watch'),
+        prompt: selfPacedRunText('watch', Date.now() + LOOP_LIFETIME_MS),
+        timing: { kind: 'after', after_seconds: 1 },
+        target: { kind: 'session', sessionId },
+      }, sessionId)
+      await ctx.schedule.edit({ id: overdue.id, action: 'update', patch: { active: false } }, sessionId)
+      await expect.poll(() => Date.now(), { timeout: 5000 }).toBeGreaterThan(Date.parse(overdue.scheduledAt))
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":1,"failed":0}' })
+      expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
+      await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) })
+
+      // A delivered self-paced run has no task: leaving books a paused one, deleting reports the run,
+      // and a stop steered into its turn keeps it from booking the next one.
+      const endsAt = Date.now() + LOOP_LIFETIME_MS / 2
+      const say = (text: string) => agent.session.append('user/message',
+        createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      const wakeup = async (id: string) => (await ctx.tools.execute({
+        agent,
+        signal: new AbortController().signal,
+        calls: [{
+          type: 'tool-call', id: brandString<ToolCallId>(id), name: 'loop_wakeup',
+          arguments: JSON.stringify({ prompt: 'reworded', delay_seconds: 600, reason: 'waiting' }),
+        }],
+      })).results[0]?.result
+      agent.session.append('turn/start', { turn: 1 })
+      say(selfPacedRunText('watch the deploy', endsAt))
+      await run({ op: 'pause', owned: [] })
+      expect((await tasks()).map(entry => [entry.status, loopEndsAt(entry)])).toEqual([['paused', endsAt]])
+      await wakeup('in-flight')
+      expect((await tasks()).map(entry => [entry.status, entry.prompt])).toEqual([['paused', selfPacedRunText('watch the deploy', endsAt)]])
+      const ids = (await tasks()).map(entry => entry.id)
+      expect((await run({ op: 'delete', ids }))?.result).toMatchObject({ text: '{"inFlight":true}' })
+      say(LOOP_STOPPED_STEER)
+      expect((await wakeup('stopped'))?.value).toEqual({ stopped: true })
+      expect(await tasks()).toEqual([])
+      agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      expect((await run({ op: 'delete', ids: [] }))?.result).toMatchObject({ text: '{"inFlight":false}' })
 
       // A task of another Session is out of reach, and malformed input is refused.
       expect((await run({ op: 'create', request: fixedLoopRequest('x', 300, brandString<SessionId>('other'), Date.now()) }))?.result.kind).toBe('error')
