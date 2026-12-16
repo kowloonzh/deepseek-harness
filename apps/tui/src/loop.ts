@@ -164,9 +164,11 @@ export function selfPacedRunText(prompt: string, endsAt: number): string {
   return [
     prompt,
     '',
-    `${RUN_NOTE} When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt`,
-    `unchanged and a delay_seconds from ${String(MIN_WAKEUP_SECONDS)} to ${String(MAX_WAKEUP_SECONDS)} that fits what you are waiting for,`,
-    'or call it with stop: true when the work is complete or no longer needs repeating.',
+    `${RUN_NOTE} The user asked for it to repeat, so finishing this run does not end the loop.`,
+    `When this run is done, call ${LOOP_WAKEUP_TOOL} with this prompt unchanged and a delay_seconds from ${String(MIN_WAKEUP_SECONDS)} to`,
+    `${String(MAX_WAKEUP_SECONDS)} that fits how soon the result can change. Call it with stop: true only when the prompt names an end, such as a`,
+    'condition to reach or an event to wait for, and that end has come, or when the user asks to stop.',
+    'A prompt that names no end keeps repeating, however simple it is.',
     `${ENDS_AT_LABEL}${new Date(endsAt).toISOString()}.)`,
   ].join('\n')
 }
