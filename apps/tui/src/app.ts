@@ -20,7 +20,7 @@ import { TuiRemoteClient } from './remote.ts'
 import { localized, messages } from './locale.ts'
 import { ReadlineEditor } from './readline.ts'
 import { runShellLine, shellLine, shellResultText } from './shell.ts'
-import { delegateHerdr, delegatePrompt, delegateRunDir, delegateScriptPath, isDelegateAgent, type DelegateAgent } from './delegate.ts'
+import { delegateAgentArgs, delegateHerdr, delegatePrompt, delegateRunDir, delegateScriptPath, isDelegateAgent, type DelegateAgent } from './delegate.ts'
 import { HerdrReporter } from './herdr.ts'
 import {
   notificationMethod,
@@ -41,11 +41,14 @@ import { exportTarget } from './export.ts'
 import {
   LOOP_COMMAND,
   LOOP_LIFETIME_MS,
-  clearSelfPacedLinks,
+  INVALID_LOOP_REQUEST,
+  LOOP_STOPPED_STEER,
   describeLoops,
   fixedLoopRequest,
+  isSelfPacedTask,
   intervalLabel,
   loopIntervalMinutes,
+  loopTasks,
   parseLoopCommand,
   pauseSessionLoops,
   remoteLoopApi,
@@ -53,7 +56,7 @@ import {
   selfPacedRunText,
   sessionSchedules,
 } from './loop.ts'
-import type { LoopCommandRequest, LoopScheduleApi } from './loop.ts'
+import type { LoopCommandRequest, LoopDeleteResult, LoopResumeResult, LoopScheduleApi } from './loop.ts'
 import { TuiError } from './error.ts'
 import {
   selectedText,
@@ -273,8 +276,8 @@ export class TuiApp {
   private command = 'dsh tui'
   private overlay: Overlay | undefined
   private readonly queuedInteractions: Array<ApprovalPrompt | QuestionPrompt> = []
-  /** Self-paced loops this terminal started, by Session, until `loop_wakeup` books their first link. */
-  private readonly selfPacedLoops = new Map<SessionId, { readonly prompt: string; readonly endsAt: number }>()
+  /** Loop pauses and resumes of Session switches, in switch order; never rejects. */
+  private loopSwitches: Promise<void> = Promise.resolve()
   /** Fixed-loop tasks this terminal created, paused and resumed even after the model retitles them. */
   private readonly startedLoopTasks = new Set<ScheduleCatalogEntry['id']>()
   /** Pausing of this terminal's loops, started when it stops; settles within {@link LOOP_RELEASE_WAIT_MS}. */
@@ -1653,9 +1656,10 @@ export class TuiApp {
       agent,
       task,
       script,
-      cwd: process.cwd(),
+      cwd: this.state.cwd,
       herdr: delegateHerdr(this.env),
       runDir: delegateRunDir(this.env, agent),
+      agentArgs: delegateAgentArgs(this.env, agent),
     })
     try {
       await this.remote.prompt(sessionId, buildPromptContent(text, []), QUEUE_MODE)
@@ -1726,8 +1730,16 @@ export class TuiApp {
         this.setNotice(messages.memoryRemoteHost)
         return
       }
-      const changed = setHostPluginDisabled(MEMORY_ENTRY, args === 'off', undefined, this.env)
-      this.addSystem(changed ? (args === 'off' ? messages.memoryOff : messages.memoryOn) : messages.memoryProfileLocked)
+      try {
+        this.addSystem({
+          switched: args === 'off' ? messages.memoryOff : messages.memoryOn,
+          missing: messages.memoryProfileMissing,
+          edited: messages.memoryProfileLocked,
+          busy: messages.memoryProfileBusy,
+        }[setHostPluginDisabled(MEMORY_ENTRY, args === 'off', undefined, this.env)])
+      } catch (error) {
+        this.addError(error)
+      }
       return
     }
     const request = parseMemoryArguments(args)
@@ -1827,12 +1839,16 @@ export class TuiApp {
   private async startLoop(sessionId: SessionId, prompt: string, intervalSeconds: number | undefined): Promise<void> {
     const remote = this.remote
     if (intervalSeconds === undefined) {
-      // A new self-paced loop replaces the Session's earlier one, including its delivered links,
-      // so loop_wakeup starts a new end time instead of carrying an old one forward.
-      await this.loopRequest(remote, sessionId, { op: 'clear-self-paced' }, api => clearSelfPacedLinks(api, sessionId))
+      const earlier = loopTasks(await remote.scheduleCatalog(), sessionId).filter(isSelfPacedTask).map(entry => entry.id)
       const endsAt = Date.now() + LOOP_LIFETIME_MS
-      this.selfPacedLoops.set(sessionId, { prompt, endsAt })
       await remote.prompt(sessionId, buildPromptContent(selfPacedRunText(prompt, endsAt), []), QUEUE_MODE)
+      // The new loop replaces the Session's earlier one once its first run is accepted.
+      if (earlier.length > 0) {
+        await this.loopRequest<LoopDeleteResult | null>(remote, sessionId, { op: 'delete', ids: earlier }, async (api) => {
+          for (const id of earlier) await api.remove(id)
+          return null
+        })
+      }
       this.addSystem(localized.selfPacedLoopStarted)
       return
     }
@@ -1845,9 +1861,8 @@ export class TuiApp {
   }
 
   /**
-   * Stop one listed loop or every loop of the Session. Stopping every loop while a turn runs
-   * also tells that turn not to book another self-paced run, since a running self-paced run has
-   * no pending task yet and would otherwise start the loop again.
+   * Stop one listed loop or every loop of the Session. A self-paced run still at work has no
+   * active task and would book the next run, so stopping its loop also tells it not to.
    */
   private async stopLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
     const loops = await this.sessionSchedules(sessionId)
@@ -1857,21 +1872,23 @@ export class TuiApp {
       return
     }
     const ids = chosen.map(entry => entry.id)
-    await this.loopRequest(this.remote, sessionId, { op: 'delete', ids }, async (api) => {
+    const selfPaced = chosen.some(isSelfPacedTask)
+    const deleted = await this.loopRequest<LoopDeleteResult | null>(this.remote, sessionId, { op: 'delete', ids }, async (api) => {
       for (const id of ids) await api.remove(id)
       return null
     })
-    if (which === 'all' && this.state.running && (chosen.length > 0 || this.selfPacedLoops.has(sessionId))) {
-      await this.remote.prompt(sessionId, buildPromptContent(messages.loopStoppedSteer, []), 'steer')
+    // Without an answer from the Host plugin, a running turn counts as the run of a stopped self-paced loop.
+    const endsRun = (which === 'all' || selfPaced) && this.state.running && (deleted?.inFlight ?? selfPaced)
+    if (endsRun) {
+      await this.remote.prompt(sessionId, buildPromptContent(LOOP_STOPPED_STEER, []), 'steer')
     }
-    if (which === 'all') this.selfPacedLoops.delete(sessionId)
-    this.addSystem(localized.loopsStopped(chosen.length))
+    this.addSystem(localized.loopsStopped(chosen.length + (endsRun && !selfPaced ? 1 : 0)))
   }
 
   /**
    * Run one loop task write through the Host's {@link LOOP_COMMAND}, which acts as the Session so
-   * Schedule sends it no change notice. A Host whose `tui-loop` plugin predates the command runs
-   * `fallback` over the Remote instead, and the Session then receives the notices.
+   * Schedule sends it no change notice. A Host whose `tui-loop` plugin predates the command or this
+   * request runs `fallback` over the Remote instead, and the Session then receives the notices.
    * @param remote - the Host connection.
    * @param sessionId - the Session the request is about.
    * @param request - the command request.
@@ -1882,7 +1899,7 @@ export class TuiApp {
     remote: TuiRemoteClient, sessionId: SessionId, request: LoopCommandRequest, fallback: (api: LoopScheduleApi) => Promise<T>,
   ): Promise<T> {
     const execution = await remote.command(sessionId, `/${LOOP_COMMAND} ${JSON.stringify(request)}`)
-    if (execution === undefined) return fallback(remoteLoopApi(remote))
+    if (execution === undefined || execution.result.text === INVALID_LOOP_REQUEST) return fallback(remoteLoopApi(remote))
     if (execution.result.kind !== 'success') throw new Error(execution.result.text)
     // The command answers with the JSON of the same value the fallback returns.
     return JSON.parse(execution.result.text ?? 'null') as T
@@ -1893,13 +1910,11 @@ export class TuiApp {
    * it open; {@link resumeLoops} starts them again.
    * @param remote - the Host connection.
    * @param sessionId - the Session being left.
-   * @param running - whether a turn of that Session is running.
    */
-  private async pauseLoops(remote: TuiRemoteClient, sessionId: SessionId, running: boolean): Promise<void> {
-    const started = this.selfPacedLoops.get(sessionId)
+  private async pauseLoops(remote: TuiRemoteClient, sessionId: SessionId): Promise<void> {
     const owned = [...this.startedLoopTasks]
-    await this.loopRequest(remote, sessionId, { op: 'pause', owned, running, ...(started === undefined ? {} : { started }) },
-      async (api) => { await pauseSessionLoops(api, sessionId, { owned: new Set(owned), running, started }); return null })
+    await this.loopRequest(remote, sessionId, { op: 'pause', owned },
+      async (api) => { await pauseSessionLoops(api, sessionId, new Set(owned)); return null })
   }
 
   /**
@@ -1908,11 +1923,12 @@ export class TuiApp {
    */
   private async releaseLoops(): Promise<void> {
     const sessionId = this.state.sessionId
-    if (sessionId === undefined || this.connection === undefined) return
+    const connection = this.connection
+    if (sessionId === undefined || connection === undefined) return
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, LOOP_RELEASE_WAIT_MS) })
     try {
-      await Promise.race([this.pauseLoops(this.connection, sessionId, this.state.running), timeout])
+      await Promise.race([this.loopSwitches.then(() => this.pauseLoops(connection, sessionId)), timeout])
     } catch (error) {
       // Leaving goes on; loops left active keep running until the next TUI opens the Session.
       void error
@@ -1922,9 +1938,9 @@ export class TuiApp {
   }
 
   /** Pause the loops of the Session this terminal switches away from. */
-  private async leaveSession(sessionId: SessionId, running: boolean): Promise<void> {
+  private async leaveSession(sessionId: SessionId): Promise<void> {
     try {
-      await this.pauseLoops(this.remote, sessionId, running)
+      await this.pauseLoops(this.remote, sessionId)
     } catch (error) {
       this.addError(error)
     }
@@ -1935,11 +1951,16 @@ export class TuiApp {
    * many still run.
    */
   private async resumeLoops(sessionId: SessionId): Promise<void> {
+    if (this.state.sessionId !== sessionId) return
     try {
       const owned = [...this.startedLoopTasks]
-      const count = await this.loopRequest(this.remote, sessionId, { op: 'resume', owned },
+      const result = await this.loopRequest<LoopResumeResult | number>(this.remote, sessionId, { op: 'resume', owned },
         api => resumeSessionLoops(api, sessionId, new Set(owned)))
-      if (count > 0 && this.state.sessionId === sessionId) this.addSystem(localized.loopsResumed(count))
+      // A Host still running an older plugin answers with the number of running loops alone.
+      const { running, failed } = typeof result === 'number' ? { running: result, failed: 0 } : result
+      if (this.state.sessionId !== sessionId) return
+      if (running > 0) this.addSystem(localized.loopsResumed(running))
+      if (failed > 0) this.addSystem(localized.loopsNotResumed(failed))
     } catch (error) {
       // The resume is best effort; /loop still lists paused loops and /loop stop ends them.
       void error
@@ -2170,7 +2191,11 @@ export class TuiApp {
 
   private switchSession(sessionId: SessionId, announce: boolean): void {
     const left = this.state.sessionId
-    if (left !== undefined && left !== sessionId) void this.leaveSession(left, this.state.running)
+    // One after another, so a Session left and opened again quickly ends up resumed.
+    this.loopSwitches = this.loopSwitches.then(async () => {
+      if (left !== undefined && left !== sessionId) await this.leaveSession(left)
+      await this.resumeLoops(sessionId)
+    })
     this.closeOverlay()
     this.followAbort?.abort()
     const abort = new AbortController()
@@ -2191,7 +2216,6 @@ export class TuiApp {
       void task.finally(() => { this.subscriptions.delete(task) })
     }
     void this.refreshSlashCatalog(sessionId)
-    void this.resumeLoops(sessionId)
     // The transcript is a different one, so nothing on screen is reusable.
     this.requestRender(false)
   }

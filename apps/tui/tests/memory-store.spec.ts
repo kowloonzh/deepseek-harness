@@ -12,6 +12,7 @@ import {
   countedMemoryFile,
   drainUsage,
   ensureMemoryRoot,
+  git,
   leaseHolder,
   memoryPaths,
   readFailure,
@@ -20,8 +21,10 @@ import {
   failureAllowsRetry,
   failureGaveUp,
   redactSecrets,
+  restoreStaged,
   selectForConsolidation,
   stagedDiff,
+  stagedTree,
   summaryFileName,
   syncInputs,
   writeNote,
@@ -99,6 +102,7 @@ describe('read counts', () => {
     expect(countedMemoryFile('/m', '/m/MEMORY.md')).toBeUndefined()
     expect(countedMemoryFile('/m', '/m/rollout_summaries/x/a.md')).toBeUndefined()
     expect(countedMemoryFile('/m', '/mx/rollout_summaries/a.md')).toBeUndefined()
+    expect(countedMemoryFile(join('/m'), join('/m', 'rollout_summaries', 'a.md'))).toBe('rollout_summaries/a.md')
   })
 
   it('sums every Host file and empties the folder', async () => {
@@ -218,8 +222,50 @@ describe('memory folder', () => {
     const diff = await stagedDiff(paths.root)
     expect(diff).toContain('+prefer pnpm')
     expect(diff).not.toContain('.state')
-    await commitBaseline(paths.root, 'Consolidate')
+    await commitBaseline(paths.root, await stagedTree(paths.root), ['MEMORY.md'], 'Consolidate')
     expect(await countPendingNotes(paths)).toBe(0)
+    expect(await stagedDiff(paths.root)).toBe('')
+  })
+
+  it('commits the state a run started from plus the files it may write, and leaves later notes pending', async () => {
+    await ensureMemoryRoot(paths, undefined)
+    await writeNote(paths, 'taken in', Date.UTC(2026, 11, 10))
+    await stagedDiff(paths.root)
+    const tree = await stagedTree(paths.root)
+    await writeFile(paths.handbook, 'written by the run\n')
+    await writeNote(paths, 'written meanwhile', Date.UTC(2026, 11, 11))
+    await commitBaseline(paths.root, tree, ['MEMORY.md', 'memory_summary.md', 'skills'], 'Consolidate')
+    expect(await countPendingNotes(paths)).toBe(1)
+    const diff = await stagedDiff(paths.root)
+    expect(diff).toContain('+written meanwhile')
+    expect(diff).not.toContain('taken in')
+    expect(diff).not.toContain('written by the run')
+  })
+
+  it('undoes what a run wrote and keeps the edits made before it', async () => {
+    await ensureMemoryRoot(paths, undefined)
+    await writeFile(paths.handbook, 'edited by hand\n')
+    await stagedDiff(paths.root)
+    const tree = await stagedTree(paths.root)
+    await writeFile(paths.handbook, 'half')
+    await writeFile(paths.summary, 'half')
+    await mkdir(join(paths.skills, 'stray'), { recursive: true })
+    await writeFile(join(paths.skills, 'stray', 'SKILL.md'), 'stray')
+    await restoreStaged(paths.root, tree, ['MEMORY.md', 'memory_summary.md', 'skills'])
+    expect(await readFile(paths.handbook, 'utf8')).toBe('edited by hand\n')
+    expect((await readdir(paths.root)).sort()).toEqual(['.git', '.gitignore', '.state', 'MEMORY.md', 'notes'])
+    expect(await stagedDiff(paths.root)).toContain('+edited by hand')
+  })
+
+  it('is created once by Hosts that start together, and finished after an attempt that stopped halfway', async () => {
+    const codex = join(directory, 'codex')
+    await mkdir(codex, { recursive: true })
+    await writeFile(join(codex, 'MEMORY.md'), '# Task Group\n')
+    await mkdir(paths.root, { recursive: true })
+    await git(paths.root, ['init', '--quiet'])
+    const results = await Promise.all([1, 2, 3].map(() => ensureMemoryRoot(paths, codex)))
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect((await git(paths.root, ['log', '--format=%s'])).trim()).toBe('Import codex memories')
     expect(await stagedDiff(paths.root)).toBe('')
   })
 

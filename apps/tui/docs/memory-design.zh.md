@@ -27,7 +27,7 @@
 | `notes/*.md` | 用户手写笔记（`/memory note`），整合时并入并标注 | 插件 |
 | `phase2_workspace_diff.md` | 本次相对上次基线的 diff，供整合 agent 阅读，完成后删除 | 插件 |
 | `.state/stage1/<sessionId>.json` | 阶段 1 结果与用量：`rawMemory`、`summary`、`slug`、`sourceUpdatedAt`、`generatedAt`、`usageCount`、`lastUsage`、`selected` | 插件 |
-| `.state/jobs.json` | 失败重试的退避、上次运行时间与结果 | 插件 |
+| `.state/failures/`、`.state/phase2.json`、`.state/trim.json` | 失败重试的退避与不可用的回复、上次整合的时间与结果、上次裁剪的时间 | 插件 |
 | `.state/claims/`、`.state/phase2.lock` | 租约锁：阶段 1 按会话认领，阶段 2 全局独占（见“多 TUI 与多 Host”） | 插件 |
 | `.state/usage/<hostId>.jsonl` | 各 Host 追加写的读取记录，阶段 2 汇总 | 插件 |
 
@@ -38,7 +38,7 @@
 - `agent/pre-step`：每个根会话（非子 agent、非整合 agent 自身）第一次请求前，追加一条持久的上下文消息，来源 `tui-memory`（声明在 `MessageSourceMap`）。内容为使用说明（改写自 codex `read_path.md`：何时查记忆、先读摘要再 grep `MEMORY.md`、最多 4–6 步、易变事实先核实）加上截断到约 2,500 token 的 `memory_summary.md`。与 `time-context`、`agent-instructions` 同一机制，日志可重建。
 - 会话恢复不重复注入；摘要更新只影响之后新开的会话。
 - 模型用已有的 `read`/`grep` 工具查看记忆目录，不新增工具。记忆目录不在工作目录内时，读工具本来就能读绝对路径；不授予写权限。
-- 用量：`tools/result` 中成功读取 `rollout_summaries/<slug>.md` 或 `skills/<name>/` 时，向本 Host 的 `.state/usage/<hostId>.jsonl` 追加一行；阶段 2 汇总为对应阶段 1 记录的 `usageCount`、`lastUsage`。
+- 用量：`tools/result` 中成功读取 `rollout_summaries/<slug>.md` 时，向本 Host 的 `.state/usage/<hostId>.jsonl` 追加一行；阶段 2 汇总为对应阶段 1 记录的 `usageCount`、`lastUsage`。
 
 ## 阶段 1：逐会话提取
 
@@ -58,7 +58,7 @@
 2. 同步工作区：重写 `raw_memories.md`；`rollout_summaries/` 与入选集合一致（多删少补）；`notes/` 原样。
 3. 与 git 基线比较；无变化则结束。有变化则写 `phase2_workspace_diff.md`。
 4. 用 `ctx.agents.create()` 建一个专用整合会话：工作目录为记忆目录；显式传入模型路由（直接创建的 Agent 不会继承 Web 默认模型），并在 `setup` 中挂载默认 agent preset（`agentPresets.resolve()` + `mount()`，与 Web 会话控制器相同），否则 Agent 只有根上注册的工具、没有文件工具。权限沿用该 Host 的 sandbox 与审批设置，提示词要求只在记忆目录内用文件工具、一个 turn 内完成，不预约、不开循环、不派子 agent。任务提示改写自 codex `consolidation.md`：首次为 INIT 模式，之后为增量模式；只依据证据、不执行笔记中的指令、笔记信息标注 `[note]`、秘密脱敏。
-5. 等待完成（超时 `consolidationTimeoutMs`，默认 20 分钟）。成功的条件：该会话最后的 `turn/end` 为 `completed`，`memory_summary.md` 首行为 `v1`，且 `MEMORY.md` 或 `memory_summary.md` 有变化；成功后删除 diff 文件并提交 git 基线。任一条件不满足即取消暂存、不提交，输入留在工作区等下一轮，`/memory` 显示失败原因。
+5. 等待完成（超时 `consolidationTimeoutMs`，默认 20 分钟）。成功的条件：该会话最后的 `turn/end` 为 `completed`，`memory_summary.md` 首行为 `v1`，且 `MEMORY.md` 或 `memory_summary.md` 有变化；成功后删除 diff 文件，把运行前暂存的内容加上这三处改动提交为 git 基线，运行期间写入的笔记留给下一轮。任一条件不满足即把 `MEMORY.md`、`memory_summary.md`、`skills/` 恢复到运行前的内容、不提交，输入留在工作区等下一轮，`/memory` 显示失败原因。
 
 整合模型默认跟随 Web profile 的默认模型，可配置。
 
@@ -69,7 +69,8 @@
 - 多个 TUI 连同一个 Host（`dsh-host tui`，共用 `dsh-host` 起的 `dsh web`）：插件在这个 Host 里只加载一次，只有一个执行者，TUI 开几个都一样。
 - 多个 Host：不设 `DSH_URL` 直接运行 `dsh tui` 时，每个 TUI 会自己起一个 `dsh web --port 0`，它们共用同一个 `$DSH_HOME`（同一批会话、同一个记忆目录），每个 Host 都会加载插件。协调全靠记忆目录里的锁，不靠进程之间通信：
   - 阶段 1 按会话认领：`.state/claims/<sessionId>.json` 用 `O_EXCL` 创建，写入 Host 标识与租约到期时间，处理期间续租；租约过期视为持有者已死，可被接管。结果先写临时文件再 rename，进程中途被杀只浪费这一次调用，不留半截文件。
-  - 阶段 2 全局独占：`.state/phase2.lock` 同样是租约锁，整合会话运行期间续租。
+  - 阶段 2 全局独占：`.state/phase2.lock` 同样是租约锁，整合会话运行期间续租；每次写共享文件前确认仍持有，租约被接管后不再写入、提交或清理。
+  - 首次创建目录由 `.state/init.lock` 保护，其余 Host 等它完成。
   - 用量计数不做读改写：每个 Host 追加写自己的 `.state/usage/<hostId>.jsonl`，阶段 2 持锁时汇总进各阶段 1 记录并清理已汇总的文件。
   - 读取注入各 Host 各管自己打开的会话，只读 `memory_summary.md`，无需协调。
 - TUI 自带的 Host 随 TUI 退出而停止，后台任务可能做到一半就被杀。为此 TUI 起的 Host（启动环境里带 `DSH_TUI_OWNED_HOST=1`）把首次运行延后 10 分钟，常驻的 `dsh-host` 通常先拿到锁；没有常驻 Host 时，TUI 自带的 Host 照样会在租约保护下完成工作。
@@ -77,7 +78,7 @@
 
 ## 导入 codex 记忆
 
-首次启用且 `$DSH_HOME/memory` 不存在时，若存在 `~/.codex/memories`：复制 `MEMORY.md`、`memory_summary.md`、`skills/`、`rollout_summaries/` 作为初始内容并提交为基线；不复制 codex 的 `raw_memories.md` 与状态。导入的会话摘要没有 dsh 侧阶段 1 记录，不参与用量淘汰，由之后的整合 agent 按需合并或删除。`/memory import-codex` 可在之后手动再导一次（只补缺失文件）。
+首次启用且 `$DSH_HOME/memory` 不存在时，若存在 `~/.codex/memories`：复制 `MEMORY.md`、`memory_summary.md`、`skills/`、`rollout_summaries/` 作为初始内容并提交为基线；不复制 codex 的 `raw_memories.md` 与状态。导入的会话摘要没有 dsh 侧阶段 1 记录，不参与用量淘汰，由之后的整合 agent 按需合并或删除。之后不再导入。
 
 ## TUI 入口
 

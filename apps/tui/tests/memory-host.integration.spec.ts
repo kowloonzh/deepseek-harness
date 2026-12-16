@@ -91,6 +91,18 @@ class MemoryModel extends LlmAdapter {
     if (input.includes('consolidation step of an agent memory system')) {
       this.consolidationTools = (options.tools ?? []).map(tool => tool.name)
       if (options.model === 'broken') throw new Error('consolidation model down')
+      if (options.model === 'half') {
+        await writeFile(join(this.root, 'memory_summary.md'), '## no version line\n')
+        await writeFile(join(this.root, 'MEMORY.md'), 'half\n')
+        yield * text('stopped early')
+        return
+      }
+      if (options.model === 'takeover') {
+        await writeFile(join(this.root, 'MEMORY.md'), 'written by the other Host\n')
+        await writeFile(join(this.root, '.state', 'phase2.lock'), JSON.stringify({ owner: 'other-host', expiresAt: Date.now() + 600_000 }))
+        yield * text('late')
+        return
+      }
       if (options.model === 'idle') {
         yield * text('nothing to do')
         return
@@ -244,6 +256,61 @@ describe('tui-memory Host plugin', () => {
       expect(execFileSync('git', ['log', '--format=%s'], { cwd: root, encoding: 'utf8' }).trim()).toBe('Start memory')
       expect(await readFile(join(root, 'memory_summary.md'), 'utf8')).toBe('v1\n- imported\n')
     })
+  }, 90_000)
+
+  it('puts the memory back when the consolidation agent leaves an unusable summary', async () => {
+    await withMemoryHost('half', 'session-memory-half', async ({ ctx, root, model, first, agentOptions, command }) => {
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'memory_summary.md'), 'v1\n- imported\n')
+      await converse(first, 'set up pnpm for this repository')
+      await command({ op: 'run' })
+      await expect.poll(async () => (await command({ op: 'status' })).consolidation?.outcome, { timeout: 30_000 }).toBe('failed')
+      expect(await readFile(join(root, 'memory_summary.md'), 'utf8')).toBe('v1\n- imported\n')
+      await expect(readFile(join(root, 'MEMORY.md'), 'utf8')).rejects.toThrow('ENOENT')
+
+      // A summary without its version line, however it got there, is not given to new Sessions.
+      await writeFile(join(root, 'memory_summary.md'), 'edited without the first line\n')
+      expect((await command({ op: 'status' })).hasSummary).toBe(false)
+      const second = (await ctx.agents.create({ sessionId: brandString<SessionId>('session-memory-half-second'), agentOptions })).agent
+      await converse(second, 'which package manager?')
+      expect(model.conversation.at(-1)).not.toContain('MEMORY_SUMMARY BEGINS')
+    })
+  }, 90_000)
+
+  it('leaves the folder alone once another Host has taken the consolidation over', async () => {
+    await withMemoryHost('takeover', 'session-memory-takeover', async ({ root, first, command }) => {
+      await converse(first, 'set up pnpm for this repository')
+      await command({ op: 'run' })
+      await expect.poll(() => readFile(join(root, 'MEMORY.md'), 'utf8').catch(() => ''), { timeout: 30_000 }).toBe('written by the other Host\n')
+      await expect.poll(async () => (await command({ op: 'status' })).running, { timeout: 30_000 }).toBe(false)
+      expect(await readFile(join(root, 'MEMORY.md'), 'utf8')).toBe('written by the other Host\n')
+      expect((await command({ op: 'status' })).consolidation).toBeUndefined()
+      expect(await readdir(root)).toContain('phase2_workspace_diff.md')
+      expect(execFileSync('git', ['log', '--format=%s'], { cwd: root, encoding: 'utf8' }).trim()).toBe('Start memory')
+    })
+  }, 90_000)
+
+  it('works again after the memory folder could not be created, and reads past damaged state files', async () => {
+    await withMemoryHost('consolidate', 'session-memory-retry', async ({ root, command }) => {
+      await writeFile(root, 'a file in the way')
+      await expect(command({ op: 'status' })).rejects.toThrow('command failed')
+      await rm(root)
+      await command({ op: 'status' })
+      await writeFile(join(root, '.state', 'phase2.json'), '{')
+      expect((await command({ op: 'status' })).consolidation).toBeUndefined()
+    })
+  }, 90_000)
+
+  it('says when an oversized MEMORY.md has no block to trim', async () => {
+    await withMemoryHost('trim', 'session-memory-no-blocks', async ({ root, model, command }) => {
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'memory_summary.md'), 'v1\n- imported\n')
+      await writeFile(join(root, 'MEMORY.md'), 'free text\n'.repeat(20))
+      await command({ op: 'run' })
+      await expect.poll(async () => (await command({ op: 'status' })).consolidation?.detail, { timeout: 30_000 })
+        .toContain('no "# Task Group:" block to trim')
+      expect(model.trimTasks).toEqual([])
+    }, { config: { minTranscriptChars: '100000', memoryBytes: '50' } })
   }, 90_000)
 
   it('keeps an unusable extraction reply and stops retrying at the attempt limit', async () => {

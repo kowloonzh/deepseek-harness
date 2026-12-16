@@ -11,15 +11,20 @@ import {
   loopTasks,
   isLoopTask,
   fixedLoopRequest,
+  isRepeatingTask,
   loopTitle,
   parseLoopCommand,
+  pauseSessionLoops,
   promptOfRunText,
+  resumeSessionLoops,
   scheduledPrompts,
+  selfPacedRunOf,
   selfPacedRunText,
   schedulePace,
   sessionLoops,
   sessionSchedules,
 } from '../src/loop.ts'
+import type { LoopScheduleApi } from '../src/loop.ts'
 import { clampDelay } from '../src/host/loop.ts'
 
 const SESSION = brandString<SessionId>('session-a')
@@ -56,6 +61,10 @@ describe('parseLoopCommand', () => {
     expect(parseLoopCommand('30s ping')).toEqual({ kind: 'start', prompt: 'ping', intervalSeconds: 30 })
   })
 
+  it('keeps the line breaks and spacing of the prompt after a leading interval', () => {
+    expect(parseLoopCommand('5m check:\n  - a\n  - b')).toEqual({ kind: 'start', prompt: 'check:\n  - a\n  - b', intervalSeconds: 300 })
+  })
+
   it('reads a trailing every clause', () => {
     expect(parseLoopCommand('check CI every 10 minutes')).toEqual({ kind: 'start', prompt: 'check CI', intervalSeconds: 600 })
     expect(parseLoopCommand('check CI every hour')).toEqual({ kind: 'start', prompt: 'check CI', intervalSeconds: 3600 })
@@ -89,6 +98,10 @@ describe('fixed loop request', () => {
     expect(Array.from(title)).toHaveLength(120)
     expect(title.endsWith('…')).toBe(true)
     expect(fixedLoopRequest('p', 3600, SESSION, 0).title).toBe('/loop · every 1h · p')
+    const emoji = loopTitle('every 1h', '🚀'.repeat(100))
+    expect(emoji.length).toBeLessThanOrEqual(120)
+    expect(emoji).toMatch(/🚀…$/u)
+    expect(emoji).not.toMatch(/\p{Cs}/u)
   })
 })
 
@@ -143,7 +156,22 @@ describe('session loops', () => {
     ]
     expect(sessionSchedules(catalog, SESSION).map(item => item.title)).toEqual(['reminder', '/loop · self-paced · a', '/loop · every 5m · b'])
     expect(sessionLoops(catalog, SESSION).map(item => item.title)).toEqual(['/loop · self-paced · a', '/loop · every 5m · b'])
-    expect(isLoopTask({ title: 'reminder' })).toBe(false)
+    expect(isLoopTask(entry('reminder', '2026-12-07T05:00:00Z'))).toBe(false)
+  })
+
+  it('recognizes a retitled loop by its 7-day end or its run text', () => {
+    const at = '2026-12-07T05:00:00Z'
+    expect(isLoopTask(entry('CI watch', at, fixedLoopRequestTiming()))).toBe(true)
+    expect(isLoopTask(entry('CI watch', at, { kind: 'after', prompt: selfPacedRunText('w', Date.parse(at)) }))).toBe(true)
+    expect(isLoopTask(entry('Scan', at, { kind: 'rrule', rrule: 'DTSTART:20261207T030000Z\nRRULE:FREQ=MINUTELY;UNTIL=20261208T030000Z' }))).toBe(false)
+  })
+
+  it('tells a repeating task from a one-shot one', () => {
+    const at = '2026-12-07T05:00:00Z'
+    expect(isRepeatingTask(entry('t', at, fixedLoopRequestTiming()))).toBe(true)
+    expect(isRepeatingTask(entry('t', at, { kind: 'after' }))).toBe(false)
+    expect(isRepeatingTask(entry('t', at, { kind: 'rrule', rrule: 'RRULE:FREQ=DAILY;COUNT=1' }))).toBe(false)
+    expect(isRepeatingTask(entry('t', at, { kind: 'rrule', rrule: 'RRULE:FREQ=DAILY;COUNT=10' }))).toBe(true)
   })
 
   it('reads the pace from the timing, not the title', () => {
@@ -176,7 +204,79 @@ describe('session loops', () => {
   })
 })
 
+describe('pausing and resuming', () => {
+  /** Schedule writes over an in-memory catalog that refuses to resume the ids in `refused`. */
+  function schedule(
+    entries: ScheduleCatalogEntry[], refused: readonly string[] = [],
+  ): LoopScheduleApi & { entries: ScheduleCatalogEntry[] } {
+    const api = {
+      entries,
+      catalog: async () => [...api.entries],
+      create: async (request: Parameters<LoopScheduleApi['create']>[0]) => {
+        const after = request.timing.kind === 'after' ? request.timing.after_seconds : 0
+        const task = entry(request.title, new Date(Date.now() + after * 1000).toISOString(), { kind: 'after', prompt: request.prompt })
+        api.entries.push(task)
+        return task
+      },
+      setActive: async (id: string, active: boolean) => {
+        if (active && refused.includes(id)) throw new Error('refused')
+        api.entries = api.entries.map(item => item.id === id ? { ...item, status: active ? 'active' : 'paused' } : item)
+      },
+      remove: async (id: string) => { api.entries = api.entries.filter(item => item.id !== id) },
+    }
+    return api
+  }
+  const later = (ms: number): string => new Date(Date.now() + ms).toISOString()
+  const link = (prompt: string, scheduledAt: string, overrides: Partial<ScheduleCatalogEntry> = {}): ScheduleCatalogEntry =>
+    entry(loopTitle('self-paced', prompt), scheduledAt, {
+      kind: 'after', prompt: selfPacedRunText(prompt, Date.now() + LOOP_LIFETIME_MS), ...overrides,
+    })
+  const fixed = (prompt: string, overrides: Partial<ScheduleCatalogEntry> = {}): ScheduleCatalogEntry => {
+    const request = fixedLoopRequest(prompt, 300, SESSION, Date.now())
+    if (request.timing.kind !== 'rrule') throw new Error('fixed loop without an rrule')
+    return entry(request.title, later(300_000), { kind: 'rrule', rrule: request.timing.rrule, prompt, ...overrides })
+  }
+
+  it('books an overdue self-paced run again, although Schedule refuses to resume it', async () => {
+    const overdue = link('watch', later(-60_000), { status: 'paused' })
+    const api = schedule([overdue], [overdue.id])
+    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 0 })
+    expect(api.entries.map(item => [item.status, item.prompt])).toEqual([['active', overdue.prompt]])
+    expect(Date.parse(api.entries[0]?.scheduledAt ?? '')).toBeGreaterThan(Date.now())
+  })
+
+  it('resumes the other loops when one is refused', async () => {
+    const refused = fixed('a', { status: 'paused' })
+    const api = schedule([refused, fixed('b', { status: 'paused' })], [refused.id])
+    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 1 })
+    expect(api.entries.map(item => item.status)).toEqual(['paused', 'active'])
+  })
+
+  it('holds an in-flight self-paced loop with one paused run, which resuming drops while the run still works', async () => {
+    const run = { prompt: 'watch', endsAt: Date.now() + LOOP_LIFETIME_MS }
+    const api = schedule([link('watch', later(-60_000), { status: 'ended' })])
+    await pauseSessionLoops(api, SESSION, new Set(), run)
+    expect(api.entries.map(item => item.status)).toEqual(['ended', 'paused'])
+    expect(await resumeSessionLoops(api, SESSION, new Set(), run)).toEqual({ running: 1, failed: 0 })
+    expect(api.entries).toEqual([])
+  })
+
+  it('does not revive a stopped self-paced loop', async () => {
+    const api = schedule([link('watch', later(-60_000), { status: 'ended' })])
+    await pauseSessionLoops(api, SESSION, new Set())
+    expect(api.entries.map(item => item.status)).toEqual(['ended'])
+  })
+})
+
 describe('scheduledPrompts', () => {
+  it('finds the self-paced run a message starts', () => {
+    const endsAt = Date.parse('2026-12-14T03:00:00Z')
+    const text = selfPacedRunText('watch', endsAt)
+    expect(selfPacedRunOf(text)).toEqual({ prompt: 'watch', endsAt })
+    expect(selfPacedRunOf(`[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(text)}`)).toEqual({ prompt: 'watch', endsAt })
+    expect(selfPacedRunOf('hello')).toBeUndefined()
+  })
+
   it('reads one reminder and strips the self-paced instruction', () => {
     const text = `[SCHEDULE REMINDER]\nreminder_prompt_json: ${JSON.stringify(selfPacedRunText('watch', Date.parse('2026-12-14T03:00:00Z')))}`
     expect(scheduledPrompts(text)).toEqual(['watch'])
