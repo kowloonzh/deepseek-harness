@@ -33,6 +33,7 @@ const KEY = {
 async function mountTerminal(replay = true): Promise<{
   app: () => TuiApp
   input: PassThrough
+  remote: TuiRemoteClient
   screen: () => string
   /** Every byte written to the terminal so far, escapes included. */
   written: () => string
@@ -74,6 +75,7 @@ async function mountTerminal(replay = true): Promise<{
       return app
     },
     input,
+    remote,
     // The current frame, not the accumulated stream: a row that scrolled away must not keep
     // matching a later assertion.
     screen: () => (app?.screenLines() ?? []).join('\n').replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/gu, ''),
@@ -124,6 +126,60 @@ async function expectSentDraftBreaksOut(key: string): Promise<void> {
 }
 
 describe('composer keys', () => {
+  it('acts on keys pressed while a prompt is being sent, and only keeps their text when sending fails', async () => {
+    const terminal = await mountTerminal(false)
+    const sent: string[] = []
+    let settle: { accept: () => void; fail: () => void } | undefined
+    terminal.remote.prompt = (_sessionId, content, mode) => {
+      sent.push(`${mode}: ${content.map(part => part.type === 'text' ? part.text : '').join('')}`)
+      return new Promise((accept, reject) => {
+        settle = { accept, fail: () => { reject(new Error('host refused')) } }
+      })
+    }
+    const approve = (): Promise<unknown> => terminal.app().requestApproval({ toolName: 'bash', reason: 'needs approval' })
+    try {
+      await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
+      // Both messages and the rest go out or stay in order, one submission at a time.
+      terminal.input.write('first\r')
+      await expect.poll(() => sent).toHaveLength(1)
+      terminal.input.write('secondx\u007f\rthird')
+      expect(sent).toEqual(['queue: first'])
+      settle?.accept()
+      await expect.poll(() => sent).toEqual(['queue: first', 'steer: second'])
+      settle?.accept()
+      await expect.poll(() => terminal.screen()).toContain('❯ third')
+      expect(sent).toHaveLength(2)
+
+      // A failed send keeps its draft and adds the text below it; the held Enter resends nothing.
+      terminal.input.write('\r')
+      await expect.poll(() => sent).toHaveLength(3)
+      terminal.input.write('fourth\r')
+      settle?.fail()
+      await expect.poll(() => terminal.screen()).toMatch(/❯ third[^\n]*\n[^\n]*fourth/u)
+      expect(sent).toHaveLength(3)
+
+      // An approval that opens first is not answered by the held Enter.
+      terminal.input.write('\u0003')
+      await expect.poll(() => terminal.screen()).not.toContain('fourth')
+      terminal.input.write('fifth\r')
+      await expect.poll(() => sent).toHaveLength(4)
+      terminal.input.write('sixth\r')
+      let answered = false
+      void approve().then(() => { answered = true }, () => { answered = true })
+      settle?.accept()
+      await expect.poll(() => terminal.screen()).toContain('sixth')
+      expect(answered).toBe(false)
+      expect(sent).toHaveLength(4)
+      terminal.input.write(KEY.escape)
+      await expect.poll(() => answered).toBe(true)
+      terminal.input.write('\u0003')
+      await expect.poll(() => terminal.screen()).not.toContain('sixth')
+    } finally {
+      settle?.accept()
+      await terminal.stop()
+    }
+  }, 60_000)
+
   it('queues on Enter and only interrupts on Escape', async () => {
     const terminal = await mountTerminal()
     try {
