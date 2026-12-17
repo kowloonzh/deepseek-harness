@@ -176,6 +176,8 @@ export const localized = {
     `${count === 1 ? '1 loop runs' : `${String(count)} loops run`} in this session again. /loop lists them; /loop stop ends them.`,
   loopsNotResumed: (count: number): string =>
     `${count === 1 ? '1 loop' : `${String(count)} loops`} could not be resumed and stay${count === 1 ? 's' : ''} paused. /loop lists them; /loop stop <n> ends one.`,
+  swarmInterrupted: (names: readonly string[]): string =>
+    `A Host stop interrupted ${names.length === 1 ? 'this subagent' : 'these subagents'}: ${names.join(', ')}. The model was told and arranges the remaining work.`,
   selectedModel: (provider: string, model: string, effort?: string): string =>
     `Model: ${provider}/${model}${effort === undefined ? '' : ` (reasoning: ${effort})`}`,
   imageAdded: (index: number, name: string): string => `Image #${String(index)} added: ${name}`,

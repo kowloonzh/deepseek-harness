@@ -8,6 +8,7 @@ import {
   spawnWebHost,
   type WebHost,
 } from './host.ts'
+import { describeRunning } from './running.ts'
 import { TuiRemoteClient, type RemoteInteractionHandlers } from './remote.ts'
 import { MEMORY_ENV, OWNED_HOST_ENV } from './memory.ts'
 import { bundledPluginPath, ensureHostPluginEntry, ensureNextPromptEntry, isLoopbackUrl, LOOP_ENTRY, MEMORY_ENTRY, SUGGEST_ENV, SWARM_ENTRY } from './suggest.ts'
@@ -27,6 +28,7 @@ export interface RunTuiOptions {
 
 const help = (command: string): string => `Usage: ${command} [--resume [session-id]] [--prompt <text>]
        [--model <provider/model>] [--effort <depth>]
+       ${command} --running
 
 Run the terminal frontend against the normal web profile.
 
@@ -42,6 +44,8 @@ Options:
   -e, --effort <d>   select reasoning depth <d> (low, high, max, ... as /model lists them);
                      without --model it applies to the default model. With --prompt, a
                      model or depth that cannot be selected stops before anything is sent
+      --running      print the Sessions of the DSH_URL Host that have a running turn or
+                     running subagents, one per line, and exit; needs no terminal
   -h, --help         show this help
 
 Environment:
@@ -62,6 +66,7 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
     stdout.write(help(command))
     return 0
   }
+  if (parsed.running === true) return await printRunning((options.env ?? process.env).DSH_URL, { stdout, stderr, command })
   const stdin = options.stdin ?? process.stdin
   if (!stdin.isTTY || !stdout.isTTY) {
     throw new TuiError('TUI_NOT_TTY', `${command} requires an interactive terminal on stdin and stdout`)
@@ -152,6 +157,32 @@ export async function runTui(options: RunTuiOptions): Promise<number> {
   } finally {
     await remote?.close().catch(() => {})
     await host?.close().catch(() => {})
+  }
+}
+
+/** `--running`: exit code 0 says the list is complete, also when it is empty. */
+async function printRunning(
+  url: string | undefined,
+  { stdout, stderr, command }: { readonly stdout: NodeJS.WriteStream; readonly stderr: NodeJS.WriteStream; readonly command: string },
+): Promise<number> {
+  if (url === undefined || url.trim() === '') {
+    stderr.write(`${command}: --running needs DSH_URL\n`)
+    return 2
+  }
+  let remote: TuiRemoteClient | undefined
+  try {
+    remote = await TuiRemoteClient.connect({ ...normalizeEntryUrl(url), close: async () => {} }, {
+      approval: () => Promise.reject(new Error('--running answers no approvals')),
+      question: () => Promise.reject(new Error('--running answers no questions')),
+      answers: () => false,
+    })
+    for (const line of describeRunning(await remote.listSessions())) stdout.write(`${line}\n`)
+    return 0
+  } catch (error) {
+    stderr.write(`${command}: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  } finally {
+    await remote?.close().catch(() => {})
   }
 }
 

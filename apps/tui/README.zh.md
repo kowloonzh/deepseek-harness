@@ -27,6 +27,7 @@ dsh tui --resume <session-id>
 dsh tui --prompt '<task text>'
 dsh tui --model magpie-anthropic/fab/deepseek-v4-flash --effort high --prompt '<task text>'
 DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui
+DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui --running
 ```
 
 `dsh tui --help` 输出 TUI 自身的选项。
@@ -45,6 +46,8 @@ DSH_URL='http://127.0.0.1:3080/?token=...' dsh tui
 一样，Host 会把这次选择同时保存为新 Session 的默认模型。
 
 `DSH_URL` 会按原样连接已有 host；内部精简 overlay 不会应用到该 host。
+
+`--running` 打印 `DSH_URL` 指向的 host 上有回合或子 agent 正在运行的会话，每行一个，包含 Session id、标题和正在运行的内容，然后退出，不需要终端。状态码为 0 且没有输出，表示没有任何任务在运行；无法向 host 查询时状态码为 1，未设置 `DSH_URL` 时为 2。重启 host 会中断这些任务，因此重启脚本可以先用它检查。记忆整理会话不在列表中。
 
 host 重启后会生成新的 launch token，正在运行的 TUI 持有的登录随之失效。如果 `DSH_URL_FILE` 指向一个文件，host 的启动脚本每次启动都会把新的带 token URL 写入其中，那么连接断开的 TUI 会每秒读取这个文件，登录新的 host 并重新打开同一个会话，草稿和界面保持不变。未设置时，TUI 会继续重试旧 URL。无论哪种情况，状态栏都会提示连接已断开，连接库的重试日志不会打到屏幕上。
 
@@ -230,7 +233,7 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - `/queue`、`/retry` 和 `/context`，分别管理待处理输入、继续失败轮次和查看上下文明细；
 - `/loop [间隔] <提示词>` 在当前会话中重复执行提示词：给出间隔（`5m`、`2h`，或句尾的 `every 10 minutes`）时，它是一个按整分钟向上取整的周期性 Host Schedule 任务，立即运行一次；不给间隔时，由模型通过 `loop_wakeup` 工具在 1 分钟到 1 小时后预约下一次运行。模型收到的说明是：只有提示词写明的终点已到（条件达成、事件发生）或你要求停止时才结束循环；没有写明终点的提示词一直重复。两种循环都在启动 7 天后结束。`/loop` 按启动先后列出会话中所有生效或暂停的定时任务，编号因此始终对应同一个任务，标明 `[loop]` 或 `[schedule]`（模型用 `schedule_create` 创建的任务），间隔按任务实际的定时计算，`/loop stop [n]` 停止其中一个或全部，并告知仍在进行的自定节奏运行不再预约下一次。循环跟随会话：TUI 退出或切换到其他会话时，暂停该会话的循环（仍在进行的自定节奏运行会把下一次运行预约为暂停状态），再次打开该会话时恢复它们，并删除已超过 7 天期限的循环；暂停期间已到期的自定节奏运行在一分钟后执行，无法恢复的循环会提示并保持暂停。模型改过标题的循环也在此列；其他定时任务照常运行。TUI 通过其 `loop_wakeup` 插件提供的 `tui-loop` Host 命令完成这些任务写入，该命令以会话自身的身份执行，因此 Schedule 不会为这些写入向会话追加 `[SCHEDULE CHANGE]` 通知；若 Host 仍在运行旧版插件，写入改经 Remote 完成，会话随之会收到这些通知。循环只重复提示词，不重复斜杠命令；
 - `/memory` 显示跨会话记忆：TUI 维护其 Web profile 条目的 `tui-memory` Host 插件在后台读取近 10 天内已空闲的会话（有提供方提供 `deepseek-v4-flash` 时用它），由一个 agent 整合进 `$DSH_HOME/memory/`（`MEMORY.md`、`memory_summary.md`、`skills/`，每次整合留一条 git 记录），并在每个新会话的第一步加入摘要。首次运行会导入 `~/.codex/memories`。`/memory run` 立即执行一轮，`/memory note <文本>` 给下次整合留言，`/memory off` / `/memory on` 在 profile patch 中禁用或启用插件条目；`DSH_TUI_MEMORY=off` 让 TUI 不再写入该条目。同一 `DSH_HOME` 上的多个 Host 通过租约文件共用该目录，TUI 自己启动的 Host 等 10 分钟才开始第一轮。转录不足 1,000 个字符的会话，以及工作目录匹配 `excludeCwdPatterns`（默认为任意 `tmp` 目录）的会话，不调用模型，直接不进入记忆。提取回复中没有 JSON 对象时，`.state/failures/` 保留该回复和模型的结束原因；失败 4 次后，该会话等到有新活动才再提取，`/memory` 将其计为已放弃。`MEMORY.md` 超过 300,000 字节时，每 6 小时运行一轮裁剪，由 agent 精简或删除文件末尾的块，每轮最多 150,000 字节；`MEMORY.md` 没有变小时恢复原文件；整合失败时记忆同样保持原样。只有首行为 `v1` 的 `memory_summary.md` 才会提供给会话。插件条目的 `root` 设置必须是绝对路径或以 `~` 开头。整合会话在记忆目录中工作，使用默认目录时不出现在 `/resume` 中；
-- `/swarm <任务>` 为当前会话开启 swarm 模式并发送任务：模型担任协调者，把每个请求拆给子 agent、写清各自的任务说明、安排验证并汇报，自己不动手做。该模式对之后的每个请求都有效，恢复会话或重启 Host 后仍保持，直到 `/swarm off`；单独输入 `/swarm` 只开启模式，不发送任务。开启期间状态行显示 `swarm`，会话同时启用 Agent Teams 及其共享任务板；`/swarm off` 会把它一并关闭，除非它原本就是开启的。`/swarm board` 列出各子 agent 的状态和各任务的进度。子 agent 共用同一个工作目录；`/swarm off` 后仍在运行的子 agent 会把手头工作做完。协调指令由 `tui-swarm` Host 插件提供，插件更新后需重启正在运行的 Host 才会加载；
+- `/swarm <任务>` 为当前会话开启 swarm 模式并发送任务：模型担任协调者，把每个请求拆给子 agent、写清各自的任务说明、安排验证并汇报，自己不动手做。这是给模型的指令，不是工具限制：指令禁止它自己修改文件、构建、测试、部署或写入其他系统，但工具都保留，以便它用少量快速的只读命令查询信息，用来做判断和核对结果。指令也禁止它在回合内等待，以免耗时的部署或测试拖住你的下一条消息。指令要求它并行启动互不依赖的工作，依赖未完成任务的工作则等该任务成功后再启动。该模式对之后的每个请求都有效，恢复会话或重启 Host 后仍保持，直到 `/swarm off`，之后模型恢复自己动手做；单独输入 `/swarm` 只开启模式，不发送任务。开启期间状态行显示 `swarm`，会话同时启用 Agent Teams 及其共享任务板；`/swarm off` 会把它一并关闭，除非它原本就是开启的。`/swarm board` 列出任务和子 agent。每个任务带编号（如 `#3`）、负责人和它等待的任务编号，模型使用相同的编号，因此可以直接说“先做 #6”；未完成的任务排在前面，已完成的只列最近五个。每个子 agent 带序号、状态、工作时长和正在做的任务。子 agent 共用同一个工作目录；`/swarm off` 后仍在运行的子 agent 会把手头工作做完。指令要求模型以 `high` 推理强度启动子 agent；子 agent 的输出达到 token 上限时，让它继续做，不另起一个替换它。Host 停止或重启会中断正在运行的子 agent，它们不会自行继续：TUI 重新打开该会话或重新连上时，会列出被中断的子 agent，同时给模型发一条消息，让它检查这些子 agent 留下的内容并安排剩余工作。每次中断只提醒一次；如果中断之后模型已经运行过回合，则不再提醒。协调指令由 `tui-swarm` Host 插件提供，插件更新后需重启正在运行的 Host 才会加载；
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
 - `/agy`、`/codex`、`/claude <task>` 让模型把子任务委派给对应的编码 agent 并核对其报告，详见“委派给其他 agent”；
@@ -289,12 +292,12 @@ Enter 把消息交给正在运行的东西：运行中的回合会在下一个�
 - [x] 作为独立 npm 包 `@kowloonzh/dsh-tui` 发布；CI 跟进上游新版本并自动打 tag。
 - [x] TUI 离开会话时暂停其循环、再次打开时恢复，`/loop` 的编号保持稳定。
 - [x] 通过 `tui-memory` Host 插件提供跨会话记忆：后台提取并由 agent 整合进 `$DSH_HOME/memory/`，新会话带上摘要，导入 codex 记忆，并提供 `/memory`。
-- [x] 通过 `tui-swarm` Host 插件提供 `/swarm`：会话级协调者模式，联动 Agent Teams，并提供 `/swarm board` 与 `/swarm off`。
+- [x] 通过 `tui-swarm` Host 插件提供 `/swarm`：会话级协调者模式，联动 Agent Teams，并提供 `/swarm board` 与 `/swarm off`，还会把因 Host 停止而中断的子 agent 告诉模型。
 - [ ] Web 前端仍会显示 TUI 已隐藏的 `tui-next-prompt` 命令记录（不在 `apps/tui` 范围内）。
 - [ ] 把建议插件移到 bundle 中的独立包，改用 Remote 服务或 projection 而不是 Host 命令。
 - [ ] `loop_wakeup` 注册在 Host 根上，同一 Host 上的 Web 会话也能看到它；Host 通过远程 `DSH_URL` 提供时不会写入插件条目，只能使用固定间隔的循环。
 - [ ] 记忆：插件每个 `DSH_HOME` 只维护一个目录，不按项目区分；整合会话留在会话存储中；整合 agent 使用默认 preset 的工具，沿用 Host 自身的 sandbox 与审批设置，而不是只授权写记忆目录；Host 通过远程 `DSH_URL` 提供时不写入插件条目。
-- [ ] `/swarm`：协调者角色靠给模型的指令实现，不限制它的工具；任务板是按需打印的快照；使用远程 `DSH_URL` Host 时不会写入插件条目。
+- [ ] `/swarm`：协调者角色靠给模型的指令实现，不限制它的工具，模型仍可能自己动手；任务板是按需打印的快照；使用远程 `DSH_URL` Host 时不会写入插件条目。
 
 ## Herdr
 
