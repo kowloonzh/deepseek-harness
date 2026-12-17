@@ -86,6 +86,8 @@ describe('raw terminal input', () => {
     expect(parseTuiArguments(['-p', 'task', '--resume=session-3']))
       .toEqual({ help: false, resume: 'session-3', prompt: 'task' })
     expect(parseTuiArguments([]).prompt).toBeUndefined()
+    expect(parseTuiArguments([]).running).toBeUndefined()
+    expect(parseTuiArguments(['--running']).running).toBe(true)
   })
 
   it('parses --model and --effort', () => {

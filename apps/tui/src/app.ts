@@ -34,7 +34,7 @@ import {
   type NotificationMethod,
 } from './terminal-signals.ts'
 import { magpieProvider, readMagpieQuota, type QuotaWindow } from './quota.ts'
-import { describeSwarmBoard, parseSwarmArguments, SWARM_COMMAND, type SwarmBoard } from './swarm.ts'
+import { describeSwarmBoard, parseSwarmArguments, SWARM_COMMAND, type SwarmBoard, type SwarmRecovery } from './swarm.ts'
 import { isLoopbackUrl, MEMORY_ENTRY, NEXT_PROMPT_COMMAND, setHostPluginDisabled, SUGGEST_ENV } from './suggest.ts'
 import { MEMORY_COMMAND, parseMemoryArguments, type MemoryStatus } from './memory.ts'
 import { exportTarget } from './export.ts'
@@ -201,6 +201,8 @@ export interface TuiArguments {
   readonly model?: string | undefined
   /** `--effort`: the reasoning depth to select with it. */
   readonly effort?: string | undefined
+  /** `--running`: print the Sessions with running work and exit, without a terminal. */
+  readonly running?: true
 }
 
 /** Parse arguments after `dsh tui`. */
@@ -209,6 +211,7 @@ export function parseTuiArguments(args: readonly string[]): TuiArguments {
   let prompt: string | undefined
   let model: string | undefined
   let effort: string | undefined
+  let running = false
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === undefined) continue
@@ -228,6 +231,10 @@ export function parseTuiArguments(args: readonly string[]): TuiArguments {
       continue
     }
     if (arg === '--help' || arg === '-h') return { help: true, resume: undefined, prompt: undefined }
+    if (arg === '--running') {
+      running = true
+      continue
+    }
     if (arg === '--prompt' || arg === '-p') {
       const next = args[index + 1]
       if (next !== undefined) {
@@ -257,6 +264,7 @@ export function parseTuiArguments(args: readonly string[]): TuiArguments {
     prompt,
     ...(model === undefined || model === '' ? {} : { model }),
     ...(effort === undefined || effort === '' ? {} : { effort }),
+    ...(running ? { running } : {}),
   }
 }
 
@@ -328,6 +336,8 @@ export class TuiApp {
   /** Runs while the carrier is down, trying the Host's newest URL. */
   private connectionTrouble: NodeJS.Timeout | undefined
   private reconnecting = false
+  /** The open Session has not been checked yet for subagents that a Host stop cut off. */
+  private swarmUnchecked = false
   private unwatchConnection: (() => void) | undefined
   /** Connects to the Host's current URL when it changed; undefined when there is no source of URLs. */
   private readonly reconnect: (() => Promise<TuiRemoteClient | undefined>) | undefined
@@ -1937,6 +1947,29 @@ export class TuiApp {
     }
   }
 
+  /**
+   * Once per opening, also after a reconnect, as soon as the Host says whether swarm mode is on:
+   * have the Host tell the coordinator about subagents that a Host stop cut off.
+   */
+  private checkSwarm(): void {
+    const { sessionId, swarm } = this.state
+    if (!this.swarmUnchecked || sessionId === undefined || swarm === undefined) return
+    this.swarmUnchecked = false
+    if (swarm) void this.recoverSwarm(sessionId)
+  }
+
+  private async recoverSwarm(sessionId: SessionId): Promise<void> {
+    try {
+      const execution = await this.remote.command(sessionId, `/${SWARM_COMMAND} recover`)
+      // A Host still running an older plugin answers with an error.
+      if (execution?.result.kind !== 'success' || this.state.sessionId !== sessionId) return
+      const { interrupted } = JSON.parse(execution.result.text ?? '') as SwarmRecovery
+      if (interrupted.length > 0) this.addSystem(localized.swarmInterrupted(interrupted))
+    } catch (error) {
+      this.streamFailed(error)
+    }
+  }
+
   /** Pause the loops of the Session this terminal switches away from. */
   private async leaveSession(sessionId: SessionId): Promise<void> {
     try {
@@ -2204,6 +2237,7 @@ export class TuiApp {
     this.submission = undefined
     this.backtrack = undefined
     this.backtrackPrimed = false
+    this.swarmUnchecked = true
     // A different Session's idle state is not this turn ending.
     this.wasRunning = false
     this.state = { ...initialTranscript(), sessionId, cwd: process.cwd(), model: this.defaultModel }
@@ -2302,6 +2336,7 @@ export class TuiApp {
       for await (const frame of this.remote.control(abort.signal)) {
         if (abort.signal.aborted) break
         this.state = applyControlFrame(this.state, frame)
+        this.checkSwarm()
         this.requestRender()
       }
     } catch (error) {
@@ -2332,6 +2367,7 @@ export class TuiApp {
       for await (const frame of stream) {
         if (abort.signal.aborted) break
         this.state = applyFollowFrame(this.state, frame)
+        this.checkSwarm()
         if (frame.type === 'event' && frame.event.type === 'turn/end') void this.refreshSummary()
         this.requestRender()
       }

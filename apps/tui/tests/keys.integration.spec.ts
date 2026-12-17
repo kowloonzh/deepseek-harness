@@ -90,6 +90,18 @@ async function mountTerminal(replay = true): Promise<{
 }
 
 /**
+ * Wait until the turn runs and its prompt has left the composer. The app ignores keys while a
+ * prompt is being sent, and the running marker can appear before the Host confirms the prompt.
+ * @param screen - reads the current frame.
+ */
+async function expectTurnAcceptsKeys(screen: () => string): Promise<void> {
+  await expect.poll(() => {
+    const frame = screen()
+    return frame.includes('· running') && !frame.includes('sending queue:')
+  }).toBe(true)
+}
+
+/**
  * Assert that one interrupt-and-send key submits the draft instead of queueing it.
  *
  * A submitted draft never appears as a dock row, and the transcript carries it, so the dock
@@ -101,7 +113,7 @@ async function expectSentDraftBreaksOut(key: string): Promise<void> {
   try {
     await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
     terminal.input.write('Reply with a one-sentence description of event sourcing, then stop.\r')
-    await expect.poll(() => terminal.screen()).toContain('· running')
+    await expectTurnAcceptsKeys(terminal.screen)
     terminal.input.write('sent at once')
     terminal.input.write(key)
     await expect.poll(() => terminal.screen()).not.toContain('queued: sent at once')
@@ -118,7 +130,7 @@ describe('composer keys', () => {
       await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
       // Start a turn and keep it running while the assertions press keys.
       terminal.input.write('Reply with a one-sentence description of event sourcing, then stop.\r')
-      await expect.poll(() => terminal.screen()).toContain('· running')
+      await expectTurnAcceptsKeys(terminal.screen)
 
       // Enter never interrupts: whatever the turn is doing, the message is accepted without
       // stopping it, so the running marker must survive the keypress.
@@ -146,7 +158,7 @@ describe('composer keys', () => {
       // The operator looks away; the turn's end then posts a notification (BEL without OSC 9).
       terminal.input.write('\u001b[O')
       terminal.input.write(KEY.enter)
-      await expect.poll(() => terminal.screen()).toContain('· running')
+      await expectTurnAcceptsKeys(terminal.screen)
       // The title spins while the turn runs, and the full paste reached the transcript.
       await expect.poll(() => terminal.written()).toMatch(/\u001b\]0;[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /u)
       await expect.poll(() => terminal.screen(), { timeout: 30_000 }).toContain('· idle')
