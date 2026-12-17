@@ -314,6 +314,10 @@ export class TuiApp {
   private selection: (TerminalSelection & { dragging: boolean }) | undefined
   private lastFrame: RenderedFrame | undefined
   private submission: PendingSubmission | undefined
+  /** Keys pressed while {@link submission} waits for the Host, in order; see {@link settleSubmission}. */
+  private heldKeys: { readonly sequence: string; readonly key: Key }[] = []
+  /** While held keys are replayed after an accepted submission. */
+  private replayingKeys = false
   private queueEditId: string | undefined
   private slashSuggestions: SlashSuggestion[] = []
   private slashIndex = 0
@@ -720,7 +724,11 @@ export class TuiApp {
       return
     }
     if (this.selection !== undefined) this.clearSelection()
-    if (this.submission !== undefined) return
+    if (this.submission !== undefined) {
+      // An open overlay takes no key meanwhile, and the key must not reach the composer instead.
+      if (this.overlay === undefined) this.heldKeys.push({ sequence, key })
+      return
+    }
     if (!(key.ctrl && key.name === 'c')) this.ctrlCPending = false
     if (this.overlay !== undefined) {
       this.handleOverlayKey(sequence, key)
@@ -976,7 +984,8 @@ export class TuiApp {
         // Enter hands the message to whatever is running: a running turn reads it at its next
         // step boundary, and an idle one starts a turn with it. Nothing is deferred, so there
         // is no separate queue gesture.
-        void this.submit(this.state.running ? 'steer' : 'queue')
+        // A replayed Enter follows a prompt the Host accepted, whose turn may not be reported yet.
+        void this.submit(this.state.running || this.replayingKeys ? 'steer' : 'queue')
       }
       return
     }
@@ -1343,22 +1352,76 @@ export class TuiApp {
     }
   }
 
+  /**
+   * End a submission and act on the keys pressed meanwhile. They are handled as if pressed now when
+   * the Host accepted it. Otherwise, or when an overlay opened meanwhile, only their text goes to
+   * the composer and nothing is sent: an Enter must neither resend a failed draft nor answer an
+   * approval the user had not seen.
+   * @param own - the submission that ended; another one or a Session switch may have replaced it.
+   * @param accepted - whether the Host accepted it.
+   */
+  private settleSubmission(own: PendingSubmission, accepted: boolean): void {
+    if (this.submission !== undefined && this.submission !== own) return
+    const replay = accepted && this.submission === own && this.overlay === undefined
+    this.submission = undefined
+    if (replay) {
+      this.replayingKeys = true
+      try {
+        // A replayed Enter starts the next submission, which keeps the remaining keys held.
+        for (let held = this.heldKeys.shift(); held !== undefined; held = this.sending() ? undefined : this.heldKeys.shift()) {
+          this.onKeypress(held.sequence, held.key)
+        }
+      } finally {
+        this.replayingKeys = false
+      }
+    } else {
+      const keys = this.heldKeys
+      this.heldKeys = []
+      this.keepHeldText(keys)
+    }
+    this.requestRender()
+  }
+
+  private sending(): boolean {
+    return this.submission !== undefined
+  }
+
+  /** Put the text of held keys into the composer, below a draft that is already there. */
+  private keepHeldText(keys: readonly { readonly sequence: string; readonly key: Key }[]): void {
+    let separated = this.input === ''
+    for (const { sequence, key } of keys) {
+      const enter = key.name === 'return' || key.name === 'enter'
+      const text = enter ? '\n' : sequence
+      if (key.name === 'backspace') {
+        if (separated && this.input !== '') this.deleteBackward()
+        continue
+      }
+      if (!enter && (key.ctrl === true || key.meta === true || key.name === 'tab' || text === '' || isNavigationSequence(text))) continue
+      if (!separated) this.insertText('\n')
+      separated = true
+      if (key.paste === true) this.insertPaste(text)
+      else this.insertText(text)
+    }
+  }
+
   private async retryTurn(): Promise<void> {
     if (this.state.sessionId === undefined || this.state.running || this.submission !== undefined) return
     if (this.state.retryAvailable === false) {
       this.setNotice(messages.retryUnavailable)
       return
     }
-    this.submission = { mode: 'queue', text: messages.continueGenerating, imageCount: 0 }
+    const submission: PendingSubmission = { mode: 'queue', text: messages.continueGenerating, imageCount: 0 }
+    this.submission = submission
     this.requestRender()
+    let accepted = false
     try {
       await this.remote.prompt(this.state.sessionId, [], 'queue')
+      accepted = true
       this.setNotice(messages.continueRequested)
     } catch (error) {
       this.addError(error)
     } finally {
-      this.submission = undefined
-      this.requestRender()
+      this.settleSubmission(submission, accepted)
     }
   }
 
@@ -1440,12 +1503,14 @@ export class TuiApp {
       this.requestRender()
       return
     }
-    this.submission = {
+    const submission: PendingSubmission = {
       mode,
       text: text === '' ? localized.imageOnlyPrompt(images.length) : text,
       imageCount: images.length,
     }
+    this.submission = submission
     this.requestRender()
+    let accepted = false
     try {
       if (interruptFirst && this.state.running) await this.interrupt()
       await this.remote.prompt(
@@ -1453,6 +1518,7 @@ export class TuiApp {
         buildPromptContent(rawText, images),
         mode,
       )
+      accepted = true
       this.history.push(text === '' ? localized.imageOnlyPrompt(images.length) : text)
       this.historyIndex = this.history.length
       this.editor.clear()
@@ -1462,8 +1528,7 @@ export class TuiApp {
     } catch (error) {
       this.addError(error)
     } finally {
-      this.submission = undefined
-      this.requestRender()
+      this.settleSubmission(submission, accepted)
     }
   }
 
@@ -1484,23 +1549,25 @@ export class TuiApp {
       return
     }
     const display = text === '' ? localized.imageOnlyPrompt(images.length) : text
-    this.submission = { mode: QUEUE_MODE, text: display, imageCount: images.length }
+    const submission: PendingSubmission = { mode: QUEUE_MODE, text: display, imageCount: images.length }
+    this.submission = submission
     this.history.push(display)
     this.historyIndex = this.history.length
     this.editor.clear()
     this.draftImages = []
     this.requestRender()
     const sessionId = await this.sessionReady
+    let accepted = false
     try {
       await this.remote.prompt(sessionId, buildPromptContent(rawText, images), QUEUE_MODE)
+      accepted = true
       this.setNotice(undefined)
     } catch (error) {
       // Give the words back rather than lose them.
       if (this.input === '') this.editor.setText(rawText)
       this.addError(error)
     } finally {
-      this.submission = undefined
-      this.requestRender()
+      this.settleSubmission(submission, accepted)
     }
   }
 
@@ -2064,14 +2131,14 @@ export class TuiApp {
   private async runHostCommand(line: string, sessionId: SessionId): Promise<void> {
     const images = this.draftImages
     const imageCount = images.length
-    if (imageCount > 0) {
-      this.submission = {
-        mode: this.state.running ? 'steer' : 'queue',
-        text: line,
-        imageCount,
-      }
+    const submission: PendingSubmission | undefined = imageCount === 0
+      ? undefined
+      : { mode: this.state.running ? 'steer' : 'queue', text: line, imageCount }
+    if (submission !== undefined) {
+      this.submission = submission
       this.requestRender()
     }
+    let accepted = false
     // A Host command such as /compact can take a while and shows nothing until it settles.
     this.setNotice(localized.commandRunning(slashName(line)))
     try {
@@ -2086,13 +2153,14 @@ export class TuiApp {
         await this.submitDirectPrompt(line, false, images)
         return
       }
+      accepted = true
       if (imageCount > 0) this.draftImages = []
       // The result needs no row here: the Host logs it as `command/done`, which the transcript shows.
     } catch (error) {
       this.addError(error)
     } finally {
       if (this.notice === localized.commandRunning(slashName(line))) this.setNotice(undefined)
-      if (imageCount > 0) this.submission = undefined
+      if (submission !== undefined) this.settleSubmission(submission, accepted)
       this.requestRender()
     }
   }
@@ -2129,10 +2197,13 @@ export class TuiApp {
     images: readonly ClipboardImage[] = [],
   ): Promise<void> {
     if (this.state.sessionId === undefined || this.submission !== undefined) return
-    this.submission = { mode: QUEUE_MODE, text, imageCount: images.length }
+    const submission: PendingSubmission = { mode: QUEUE_MODE, text, imageCount: images.length }
+    this.submission = submission
     this.requestRender()
+    let accepted = false
     try {
       await this.remote.prompt(this.state.sessionId, buildPromptContent(text, images), QUEUE_MODE)
+      accepted = true
       this.history.push(text)
       this.historyIndex = this.history.length
       if (images.length > 0) this.draftImages = []
@@ -2141,8 +2212,7 @@ export class TuiApp {
       this.addError(error)
       return
     } finally {
-      this.submission = undefined
-      this.requestRender()
+      this.settleSubmission(submission, accepted)
     }
     if (thenExit) this.exitAfterTurn()
   }
