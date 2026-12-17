@@ -593,7 +593,7 @@ describe('terminal prompt lifecycle', () => {
     const overlay = join(directory, 'swarm.overlay.yml')
     await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/swarm.ts'), SWARM_ENTRY))
     const host = await launchWebScaffold({ compareReplaySession: false, extraOverlayPath: overlay })
-    const remote = await TuiRemoteClient.connect({
+    const connect = () => TuiRemoteClient.connect({
       ...normalizeEntryUrl(host.authenticatedUrl), close: async () => {},
     }, {
       approval: () => Promise.resolve('rejected'),
@@ -602,12 +602,13 @@ describe('terminal prompt lifecycle', () => {
       sessionStatus: () => {},
       sessionError: () => {},
     })
+    const remote = await connect()
     const prompts: string[] = []
     remote.prompt = async (_sessionId, content) => {
       prompts.push(content.filter(part => part.type === 'text').map(part => part.text).join(''))
     }
     const sessionId = await remote.createSession(host.workspaceCwd)
-    const open = () => {
+    const open = (client: TuiRemoteClient) => {
       const input = new PassThrough()
       const output = new PassThrough()
       const stdin = input as NodeJS.ReadStream
@@ -617,13 +618,13 @@ describe('terminal prompt lifecycle', () => {
       stdout.columns = 140
       let app: TuiApp | undefined
       const running = TuiApp.run({
-        remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
+        remote: client, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
         onApp: (value) => { app = value },
       })
       const frame = (): string => (app?.screenLines() ?? []).join('\n').replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '')
       return { input, running, frame }
     }
-    const { input, running, frame } = open()
+    const { input, running, frame } = open(remote)
     try {
       await expect.poll(frame).toContain('deepseek-v4-flash')
       expect(frame()).not.toContain('· swarm ·')
@@ -631,7 +632,7 @@ describe('terminal prompt lifecycle', () => {
       await expect.poll(() => prompts).toEqual(['split the parser work'])
       await expect.poll(frame).toContain('· swarm ·')
       input.write('/swarm board\r')
-      await expect.poll(frame).toContain('Swarm: on · 0/')
+      await expect.poll(frame).toContain('Swarm on · 0/')
       expect(frame()).toContain('Tasks: none yet')
       expect(frame()).not.toContain('"members"')
       input.write('/swarm off\r')
@@ -641,6 +642,29 @@ describe('terminal prompt lifecycle', () => {
       await expect.poll(frame).toContain('Swarm mode is on for this session')
       await expect.poll(frame).toContain('· swarm ·')
       expect(prompts).toHaveLength(1)
+
+      // Opening the Session again asks the Host once for subagents that a Host stop cut off.
+      input.write('\u0003/quit\r')
+      await running
+      const asked: string[] = []
+      const next = await connect()
+      const command = next.command.bind(next)
+      next.command = async (id, line, attachments) => {
+        if (line !== '/tui-swarm recover') return await command(id, line, attachments)
+        asked.push(line)
+        const execution = await command(id, line, attachments)
+        expect(execution?.result).toEqual({ kind: 'success', text: '{"interrupted":[]}' })
+        return execution === undefined ? undefined : { ...execution, result: { kind: 'success', text: '{"interrupted":["api","docs"]}' } }
+      }
+      const reopened = open(next)
+      try {
+        await expect.poll(reopened.frame).toContain('A Host stop interrupted these subagents: api, docs.')
+        expect(asked).toHaveLength(1)
+      } finally {
+        reopened.input.write('\u0003/quit\r')
+        await reopened.running
+        reopened.input.destroy()
+      }
     } finally {
       input.write('\u0003/quit\r')
       await running
