@@ -206,8 +206,16 @@ export interface StatusPanel {
   tab: StatusTab
 }
 
+/** The `/swarm board` panel: a snapshot of the board, taken when it opened. */
+export interface SwarmPanel {
+  readonly kind: 'swarm'
+  readonly text: string
+  /** First board row shown; Up/Down and PageUp/PageDown move it. */
+  offset: number
+}
+
 /** Current modal interaction, if any. */
-export type Overlay = SessionPicker | ModelPicker | QueuePicker | StatusPanel | ApprovalPrompt | QuestionPrompt
+export type Overlay = SessionPicker | ModelPicker | QueuePicker | StatusPanel | SwarmPanel | ApprovalPrompt | QuestionPrompt
 
 /** A model and reasoning depth named on the command line (`--model`, `--effort`). */
 export interface LaunchModel {

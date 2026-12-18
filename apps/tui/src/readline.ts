@@ -43,12 +43,14 @@ export class ReadlineEditor {
   }
 
   /**
-   * Replace the complete prompt and place the cursor at its end.
+   * Replace the complete prompt and place the cursor, by default at its end.
    * @param value - replacement text.
+   * @param cursor - cursor position in Unicode code points, clamped to the text.
    */
-  setText(value: string): void {
+  setText(value: string, cursor?: number): void {
     this.value = value
-    this.index = chars(value).length
+    const length = chars(value).length
+    this.index = cursor === undefined ? length : Math.max(0, Math.min(length, cursor))
     this.yankState = undefined
   }
 

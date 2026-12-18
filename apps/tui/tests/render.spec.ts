@@ -197,6 +197,40 @@ describe('terminal rendering', () => {
     expect(frame.text).not.toContain('kill/yank')
   })
 
+  it('shows the swarm board in a panel that scrolls and names its keys', () => {
+    const state = initialTranscript()
+    const text = ['Swarm on · 1/4 subagents running', '', ...Array.from({ length: 40 }, (_, index) => `#${String(index + 1)} task`)].join('\n')
+    const view = (offset: number) => stripAnsi(renderView({
+      rows: 24, columns: 80, state, input: '', cursor: 0,
+      overlay: { kind: 'swarm', text, offset }, expandedTools: false, scroll: LATEST, notice: undefined,
+    }).text)
+    const top = view(0)
+    expect(top).toContain('Swarm on · 1/4 subagents running')
+    expect(top).toContain('Esc close')
+    expect(top).not.toContain('#40 task')
+    const end = view(100)
+    expect(end).toContain('#40 task')
+    expect(end).not.toContain('Swarm on · 1/4')
+    expect(end).toContain('Esc close')
+  })
+
+  it('draws a leading ! as the composer prompt mark, as codex marks a shell line', () => {
+    const state = initialTranscript()
+    const composerRow = (input: string) => {
+      const frame = renderView({
+        rows: 24, columns: 80, state, input, cursor: Array.from(input).length,
+        overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined,
+      })
+      const lines = frame.text.split(/\r?\n/u)
+      return lines[lines.findIndex(line => stripAnsi(line).startsWith('╭')) + 1] ?? ''
+    }
+    const shell = composerRow('!git status')
+    expect(stripAnsi(shell)).toMatch(/^│ ! git status +│$/u)
+    expect(shell).toContain('\u001b[91m\u001b[1m!')
+    expect(stripAnsi(composerRow('!'))).toMatch(/^│ ! +│$/u)
+    expect(stripAnsi(composerRow('say !hi'))).toMatch(/^│ ❯ say !hi +│$/u)
+  })
+
   it('starts with one inner composer row and grows for multiline input', () => {
     const state = initialTranscript()
     const render = (input: string, cursor: number) => {
