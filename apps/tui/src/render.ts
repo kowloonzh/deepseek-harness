@@ -30,6 +30,7 @@ const DIM = `${ESC}2m`
 const CYAN = `${ESC}36m`
 const YELLOW = `${ESC}33m`
 const RED = `${ESC}31m`
+const LIGHT_RED = `${ESC}91m`
 const GREEN = `${ESC}32m`
 const REVERSE = `${ESC}7m`
 const ITALIC = `${ESC}3m`
@@ -1860,9 +1861,14 @@ function composerLines(
   readonly cursorLine: number
   readonly cursorColumn: number
 } {
+  // As in codex, a leading `!` replaces the prompt mark instead of showing as text, so a
+  // shell line stands apart from a message. It stays in the draft; Backspace removes it.
+  const shell = input.startsWith('!')
+  const prompt = shell ? `${LIGHT_RED}${BOLD}!${RESET}` : `${CYAN}❯${RESET}`
+  const text = shell ? input.slice(1) : input
   const contentWidth = Math.max(1, width - 5)
-  const allTextRows = wrapText(input, contentWidth)
-  const cursorPosition = wrappedCursor(input, cursor, contentWidth)
+  const allTextRows = wrapText(text, contentWidth)
+  const cursorPosition = wrappedCursor(text, shell ? Math.max(0, cursor - 1) : cursor, contentWidth)
   const chipText = images.map((image, index) => messages.imageChip(index + 1, image.name)).join('  ')
   const allChipRows = chipText === ''
     ? []
@@ -1881,7 +1887,7 @@ function composerLines(
     ...visibleChipRows.map(line => boxContent(' ', line, width)),
     ...visibleTextRows.map((line, index) => {
       const lineIndex = start + index
-      return boxContent(lineIndex === 0 ? `${CYAN}❯${RESET}` : ' ', line, width)
+      return boxContent(lineIndex === 0 ? prompt : ' ', line, width)
     }),
   ]
   while (innerRows.length < 1) innerRows.push(boxContent(' ', '', width))
@@ -1890,7 +1896,7 @@ function composerLines(
     // The hint follows the typed command on its row and is never text in the composer.
     const gap = lastText.endsWith(' ') ? '' : ' '
     const room = contentWidth - displayWidth(lastText) - gap.length
-    if (room >= 4) innerRows[visibleChipRows.length] = boxContent(`${CYAN}❯${RESET}`, `${lastText}${gap}${DIM}${fit(argumentHint, room)}${RESET}`, width)
+    if (room >= 4) innerRows[visibleChipRows.length] = boxContent(prompt, `${lastText}${gap}${DIM}${fit(argumentHint, room)}${RESET}`, width)
   }
   if (input === '' && images.length === 0 && placeholder !== undefined && placeholder !== '') {
     // The cursor stays at the start: the suggestion is not text in the composer until Tab.
@@ -1913,6 +1919,8 @@ function overlayLines(overlay: Overlay, width: number, height: number, view: Ren
   switch (overlay.kind) {
     case 'status':
       return statusPanelLines(overlay, width, height, view)
+    case 'swarm':
+      return swarmPanelLines(overlay, width, height)
     case 'sessions':
       return sessionOverlayLines(overlay, width, height, view.state.sessionId)
     case 'models':
@@ -1960,6 +1968,22 @@ function statusPanelLines(
     ...body.slice(0, room),
     '',
     `${DIM}${fit(messages.statusPanelHint, width)}${RESET}`,
+  ]
+}
+
+/**
+ * The `/swarm board` panel: the board rows from its offset, then the key hint. Rows that do not
+ * fit give way before the hint, which says how to scroll and close.
+ */
+function swarmPanelLines(overlay: Extract<Overlay, { kind: 'swarm' }>, width: number, height: number): string[] {
+  const rows = overlay.text.split('\n').flatMap(line => line === '' ? [''] : wrapText(line, Math.max(8, width - 2)))
+  const room = Math.max(1, height - 2)
+  const start = Math.max(0, Math.min(overlay.offset, rows.length - room))
+  const shown = rows.slice(start, start + room)
+  return [
+    ...shown.map((line, index) => index === 0 && start === 0 ? `${BOLD}${line}${RESET}` : line),
+    '',
+    `${DIM}${fit(messages.swarmPanelHint, width)}${RESET}`,
   ]
 }
 

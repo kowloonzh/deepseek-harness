@@ -347,6 +347,13 @@ describe('terminal prompt lifecycle', () => {
       // so a whole-frame containment check passes even when Tab completes nothing.
       await expect.poll(() => draftText(app)).toBe('/icai')
       input.write('\u0015')
+      // A `/` typed in front of a written draft opens the menu too, and the command name it
+      // completes stays apart from the text after it.
+      input.write('write a report\u0001/ic')
+      await expect.poll(frame).toMatch(/\/icai +Research workflow \[skill\]/u)
+      input.write('\t')
+      await expect.poll(() => draftText(app)).toBe('/icai write a report')
+      input.write('\u0015\u000b')
       // /compact is the Host's command, not a terminal builtin: it reaches the Host's
       // compaction, which reports on a Session with nothing to compact yet.
       input.write('/compact\r')
@@ -635,6 +642,10 @@ describe('terminal prompt lifecycle', () => {
       await expect.poll(frame).toContain('Swarm on · 0/')
       expect(frame()).toContain('Tasks: none yet')
       expect(frame()).not.toContain('"members"')
+      // The board is a panel, as /status is: Esc closes it and leaves nothing in the transcript.
+      expect(frame()).toContain('Esc close')
+      input.write('\u001b')
+      await expect.poll(frame).not.toContain('Swarm on · 0/')
       input.write('/swarm off\r')
       await expect.poll(frame).toContain('Swarm mode is off.')
       await expect.poll(frame).not.toContain('· swarm ·')

@@ -1112,6 +1112,15 @@ export class TuiApp {
         || (key.ctrl && key.name === 'c')) this.closeOverlay()
       return
     }
+    if (overlay.kind === 'swarm') {
+      const last = Math.max(0, overlay.text.split('\n').length - 1)
+      const step = key.name === 'up' ? -1 : key.name === 'down' ? 1
+        : key.name === 'pageup' ? -10 : key.name === 'pagedown' ? 10 : 0
+      if (step !== 0) overlay.offset = Math.max(0, Math.min(last, overlay.offset + step))
+      else if (key.name === 'escape' || key.name === 'return' || key.name === 'enter' || sequence === 'q'
+        || (key.ctrl && key.name === 'c')) this.closeOverlay()
+      return
+    }
     if (overlay.kind === 'sessions') {
       if (key.name === 'up') overlay.index = Math.max(0, overlay.index - 1)
       else if (key.name === 'down') overlay.index = Math.min(overlay.items.length - 1, overlay.index + 1)
@@ -1867,7 +1876,14 @@ export class TuiApp {
         if (announce) this.setNotice(messages.swarmOnNotice)
         return
       }
-      if (request === 'board') this.addSystem(describeSwarmBoard(JSON.parse(execution.result.text ?? '') as SwarmBoard))
+      if (request === 'board') {
+        // Like /status, the board is a panel that Esc closes, not transcript text.
+        const text = describeSwarmBoard(JSON.parse(execution.result.text ?? '') as SwarmBoard)
+        if (this.overlay === undefined || this.overlay.kind === 'swarm') {
+          this.overlay = { kind: 'swarm', text, offset: 0 }
+          this.requestRender()
+        } else this.addSystem(text)
+      }
       else this.addSystem(request === 'on' ? messages.swarmOn : messages.swarmOff)
     } catch (error) {
       this.addError(error)
@@ -2333,14 +2349,26 @@ export class TuiApp {
     }))
   }
 
+  /**
+   * The command name typed between a leading `/` and the cursor, and the text after the
+   * cursor. The menu therefore also opens for a `/` typed in front of text already there.
+   */
+  private slashToken(): { readonly name: string; readonly rest: string } | undefined {
+    if (!this.input.startsWith('/') || this.inputCursor < 1) return undefined
+    const characters = Array.from(this.input)
+    const name = characters.slice(1, this.inputCursor).join('')
+    if (/\s/u.test(name)) return undefined
+    return { name, rest: characters.slice(this.inputCursor).join('') }
+  }
+
   private slashMenuOpen(): boolean {
-    return this.input.startsWith('/') && !this.input.includes(' ') && !this.input.includes('\n')
-      && (this.slashLoading || this.visibleSlashSuggestions().length > 0)
+    return this.slashToken() !== undefined && (this.slashLoading || this.visibleSlashSuggestions().length > 0)
   }
 
   private visibleSlashSuggestions(): SlashSuggestion[] {
-    if (!this.input.startsWith('/')) return []
-    const query = this.input.slice(1).toLowerCase()
+    const token = this.slashToken()
+    if (token === undefined) return []
+    const query = token.name.toLowerCase()
     return this.slashSuggestions
       .filter(suggestion =>
         suggestion.name.toLowerCase().startsWith(query)
@@ -2352,10 +2380,23 @@ export class TuiApp {
     const suggestions = this.visibleSlashSuggestions()
     const selected = suggestions[Math.min(this.slashIndex, Math.max(0, suggestions.length - 1))]
     if (selected === undefined) return
-    this.editor.setText(`/${selected.name}${run ? '' : ' '}`)
+    this.replaceSlashName(selected.name, run)
     this.slashIndex = 0
     if (run) void this.submit(this.state.running ? 'steer' : 'queue')
     else this.requestRender()
+  }
+
+  /**
+   * Put a command name in place of the text before the cursor and keep the text after it,
+   * separated by one space, with the cursor after that space.
+   * @param name - command name without its slash.
+   * @param run - the draft is sent next, so no space is added after a bare command.
+   */
+  private replaceSlashName(name: string, run: boolean): void {
+    const rest = this.slashToken()?.rest ?? ''
+    const head = `/${name}`
+    if (rest === '') this.editor.setText(`${head}${run ? '' : ' '}`)
+    else this.editor.setText(`${head}${/^\s/u.test(rest) ? '' : ' '}${rest}`, Array.from(head).length + 1)
   }
 
   private async refreshSlashCatalog(sessionId: SessionId): Promise<void> {
@@ -2583,17 +2624,18 @@ export class TuiApp {
   }
 
   private completeInput(): void {
-    if (this.input.startsWith('/') && !this.input.includes(' ')) {
+    const token = this.slashToken()
+    if (token !== undefined) {
       // The catalog carries local commands, Host commands, and skills; a skill or Host
       // command completes to its name plus a space so arguments can follow.
-      const prefix = this.input.slice(1).toLowerCase()
+      const prefix = token.name.toLowerCase()
       const candidate = this.visibleSlashSuggestions().find(
         suggestion => suggestion.name.toLowerCase().startsWith(prefix),
       ) ?? this.slashSuggestions.find(
         suggestion => suggestion.name.toLowerCase().startsWith(prefix),
       )
       if (candidate === undefined) return
-      this.editor.setText(`/${candidate.name} `)
+      this.replaceSlashName(candidate.name, false)
       this.slashIndex = 0
       this.requestRender()
       return

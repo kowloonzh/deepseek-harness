@@ -127,6 +127,7 @@ export const messages = {
   reconnected: 'Reconnected to the host',
   statusTabs: { status: 'Status', stats: 'Stats', context: 'Context' },
   statusPanelHint: '←/→ or Tab switch tabs · Esc close',
+  swarmPanelHint: '↑/↓ scroll · Esc close · /swarm board again to refresh',
   newSession: 'New session',
   unnamedSession: 'Untitled session',
   currentSession: 'current',
