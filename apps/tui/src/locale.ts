@@ -186,6 +186,8 @@ export const localized = {
   imageCountLimit: (count: number): string => `A prompt can contain at most ${String(count)} images`,
   imageMessageLimit: (mebibytes: number): string => `Image attachments exceed the ${String(mebibytes)} MiB prompt limit`,
   selectionCopied: (characters: number): string => `Copied ${String(characters)} characters`,
+  selectionCopiedLocally: (characters: number): string =>
+    `Copied ${String(characters)} characters on the machine running dsh tui; too large to send to a remote terminal`,
   exported: (path: string, format: 'markdown' | 'zip'): string =>
     `Exported the session ${format === 'zip' ? 'log (ZIP)' : 'as Markdown'} to:\n${path}`,
   renamed: (title: string): string => `Session renamed: ${title}`,

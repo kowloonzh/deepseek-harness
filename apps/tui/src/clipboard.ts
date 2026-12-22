@@ -2,6 +2,7 @@
 
 import { spawn } from 'node:child_process'
 import { TuiError } from './error.ts'
+import { terminalPassthrough } from './terminal-signals.ts'
 
 /** Raster formats accepted by the DSH prompt attachment path. */
 export type ClipboardImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
@@ -60,6 +61,25 @@ export interface WriteClipboardOptions {
   readonly run?: ClipboardCommandRunner
 }
 
+/** Inputs for one copy that may also travel through the terminal. */
+export interface CopyTextOptions extends WriteClipboardOptions {
+  /** Write an escape sequence to the terminal the TUI is drawn on. */
+  readonly writeTerminal: (sequence: string) => void
+}
+
+/** Where one copy went. */
+export interface CopyTextResult {
+  /** Whether the clipboard of the machine running the TUI took the text. */
+  readonly native: boolean
+  /**
+   * `sent` when the text went to the terminal, which never confirms it; `too-large` when it was
+   * over the size limit; `unneeded` when the terminal is on this machine.
+   */
+  readonly terminal: 'sent' | 'too-large' | 'unneeded'
+}
+
+/** Largest text sent through the terminal, in UTF-8 bytes; the same limit as codex. */
+const TERMINAL_COPY_MAX_BYTES = 100_000
 const DEFAULT_MAX_IMAGE_BYTES = 50 * 1024 * 1024
 const LIST_TIMEOUT_MS = 1_500
 const READ_TIMEOUT_MS = 10_000
@@ -91,6 +111,46 @@ export async function readClipboard(options: ReadClipboardOptions = {}): Promise
   if (platform === 'darwin') return readDarwinClipboard({ run, maxImageBytes })
   if (platform === 'win32') return readWindowsClipboard({ run, maxImageBytes })
   throw new TuiError('CLIPBOARD_UNAVAILABLE', `clipboard capture is not supported on ${platform}`)
+}
+
+/**
+ * Copy text to this machine's clipboard and, when the operator may be on another machine, to theirs.
+ *
+ * Under SSH, tmux, or Herdr the text also goes through the terminal, as in codex: a client can
+ * attach from elsewhere at any time, so a successful local copy does not show that the operator
+ * has the text. Elsewhere the terminal is used only when the local clipboard fails.
+ *
+ * @param text - exact text to copy.
+ * @param options - platform, environment, command runner, and terminal writer.
+ * @returns where the text went.
+ * @throws the local clipboard's error when the text is also too large for the terminal.
+ */
+export async function copyText(text: string, options: CopyTextOptions): Promise<CopyTextResult> {
+  const env = options.env ?? process.env
+  let failure: unknown
+  let native = false
+  try {
+    await writeClipboardText(text, options)
+    native = true
+  } catch (error) {
+    failure = error
+  }
+  const remote = [env.SSH_CONNECTION, env.SSH_TTY, env.SSH_CLIENT, env.TMUX].some(value => value !== undefined && value !== '')
+    || env.HERDR_ENV === '1'
+  if (native && !remote) return { native, terminal: 'unneeded' }
+  const bytes = new TextEncoder().encode(text)
+  if (bytes.length > TERMINAL_COPY_MAX_BYTES) {
+    if (!native) throw failure
+    return { native, terminal: 'too-large' }
+  }
+  if (env.TMUX !== undefined && env.TMUX !== '') {
+    // tmux forwards its own buffer to the attached client even where passthrough is off.
+    const run = options.run ?? runClipboardCommand
+    const loaded = await run('tmux', ['load-buffer', '-w', '-'], { timeoutMs: WRITE_TIMEOUT_MS, input: bytes })
+    if (loaded?.ok === true) return { native, terminal: 'sent' }
+  }
+  options.writeTerminal(terminalPassthrough(`\u001b]52;c;${Buffer.from(bytes).toString('base64')}\u0007`, env))
+  return { native, terminal: 'sent' }
 }
 
 /**

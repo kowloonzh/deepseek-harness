@@ -95,7 +95,17 @@ export function notificationSequence(message: string, method: NotificationMethod
   if (method === 'bel') return '\u0007'
   const body = Array.from(message, char => /[\u0000-\u001f\u007f-\u009f]/u.test(char) ? ' ' : method === 'osc777' && char === ';' ? '；' : char).join('')
   const sequence = method === 'osc9' ? `\u001b]9;${body}\u0007` : `\u001b]777;notify;DSH;${body}\u001b\\`
-  return env.TMUX === undefined ? sequence : `\u001bPtmux;${sequence.replaceAll('\u001b', '\u001b\u001b')}\u001b\\`
+  return terminalPassthrough(sequence, env)
+}
+
+/**
+ * Address an escape sequence to the outer terminal.
+ * @param sequence - the sequence to deliver.
+ * @param env - the environment; `TMUX` selects the passthrough wrapper.
+ * @returns the sequence, wrapped for passthrough inside tmux.
+ */
+export function terminalPassthrough(sequence: string, env: NodeJS.ProcessEnv): string {
+  return env.TMUX === undefined || env.TMUX === '' ? sequence : `\u001bPtmux;${sequence.replaceAll('\u001b', '\u001b\u001b')}\u001b\\`
 }
 
 /**
