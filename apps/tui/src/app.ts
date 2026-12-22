@@ -15,7 +15,7 @@ import type {
 } from '@deepseek-ai/dsh-user-questions/types'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
-import { readClipboard, writeClipboardText, type ClipboardImage } from './clipboard.ts'
+import { copyText, readClipboard, type ClipboardImage } from './clipboard.ts'
 import { TuiRemoteClient } from './remote.ts'
 import { localized, messages } from './locale.ts'
 import { ReadlineEditor } from './readline.ts'
@@ -710,10 +710,12 @@ export class TuiApp {
       this.handleMouse(key.mouse)
       return
     }
-    if (key.ctrl && key.name === 'c' && this.selection !== undefined) {
-      void this.copySelection()
+    if ((key.ctrl || key.super) && key.name === 'c' && this.selection !== undefined) {
+      void this.copySelection(true)
       return
     }
+    // Cmd (Super) chords belong to the terminal or the desktop; one that arrives here is not text.
+    if (key.super) return
     if (key.ctrl && key.name === 'c' && this.bootstrapPending) {
       void this.interrupt()
       return
@@ -2987,6 +2989,9 @@ export class TuiApp {
         this.position = this.positionBeforePress ?? this.position
       } else {
         this.selection = { ...this.selection, dragging: false }
+        // Copy on release, as codex does: a terminal that reports the mouse to the TUI has no
+        // selection of its own, so its copy shortcut may copy nothing.
+        void this.copySelection(false)
       }
       this.positionBeforePress = undefined
       this.requestRender()
@@ -3037,16 +3042,25 @@ export class TuiApp {
     this.requestRender()
   }
 
-  private async copySelection(): Promise<void> {
+  /**
+   * Copy the selected text.
+   * @param clear - whether the highlight goes away once the text is copied.
+   */
+  private async copySelection(clear: boolean): Promise<void> {
     const text = selectedText(this.lastFrame?.selectionRegion, this.selection)
-    if (text === '') {
+    if (text.trim() === '') {
       this.setNotice(messages.selectionEmpty)
       return
     }
     try {
-      await writeClipboardText(text)
-      this.selection = undefined
-      this.setNotice(localized.selectionCopied(text.length))
+      const copied = await copyText(text, {
+        env: this.env,
+        writeTerminal: (sequence) => { if (!this.stopped) this.stdout.write(sequence) },
+      })
+      if (clear) this.selection = undefined
+      this.setNotice(copied.terminal === 'too-large'
+        ? localized.selectionCopiedLocally(text.length)
+        : localized.selectionCopied(text.length))
     } catch (error) {
       this.addError(error)
     }
@@ -3249,6 +3263,8 @@ interface Key {
   readonly name?: string
   readonly ctrl?: boolean
   readonly meta?: boolean
+  /** Cmd on macOS, the Super key elsewhere. */
+  readonly super?: boolean
   readonly shift?: boolean
   readonly sequence?: string
   readonly mouse?: MouseInput
@@ -3451,13 +3467,14 @@ function decodeModifiedKey(sequence: string): { readonly key: Key; readonly leng
     ctrl: (modifiers & 4) !== 0,
     meta: (modifiers & 2) !== 0,
     shift: (modifiers & 1) !== 0,
+    ...((modifiers & 8) === 0 ? {} : { super: true }),
   })
   return { key: event === 3 ? { name: 'key-release' } : key, length: match[0].length }
 }
 
 function keyFromCodepoint(
   codepoint: number,
-  modifiers: Pick<Key, 'ctrl' | 'meta' | 'shift'>,
+  modifiers: Pick<Key, 'ctrl' | 'meta' | 'shift' | 'super'>,
 ): Key {
   if (codepoint === 106 && modifiers.ctrl) return { name: 'return' }
   const special: Readonly<Record<number, string>> = {
@@ -3471,7 +3488,7 @@ function keyFromCodepoint(
   return {
     ...(name === undefined ? {} : { name }),
     ...modifiers,
-    ...(text === undefined || special[codepoint] !== undefined || modifiers.ctrl || modifiers.meta
+    ...(text === undefined || special[codepoint] !== undefined || modifiers.ctrl || modifiers.meta || modifiers.super
       ? {}
       : { sequence: text }),
   }

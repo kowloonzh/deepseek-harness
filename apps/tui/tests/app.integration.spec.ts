@@ -246,7 +246,7 @@ describe('terminal prompt lifecycle', () => {
       stdout.columns = 160
       let app: TuiApp | undefined
       const running = TuiApp.run({
-        remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: { DSH_HOME: dshHome },
+        remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: { DSH_HOME: dshHome, SSH_TTY: '/dev/pts/0' },
         onApp: (value) => { app = value },
       })
       const file = join(dshHome, 'exports', `dsh-${String(sessionId)}.md`)
@@ -281,6 +281,27 @@ describe('terminal prompt lifecycle', () => {
         const at = control()
         input.write(`\u001b[<0;${String(at?.column)};${String(at?.row)}M\u001b[<0;${String(at?.column)};${String(at?.row)}m`)
         await expect.poll(control).toBeUndefined()
+
+        // Releasing a drag over the transcript copies it through the terminal; Cmd+C copies it
+        // again, and without a selection it types nothing.
+        const copies: string[] = []
+        output.on('data', (chunk: Buffer) => {
+          for (const match of chunk.toString('utf8').matchAll(/\u001b\]52;c;([^\u0007]*)\u0007/gu)) {
+            copies.push(Buffer.from(match[1] ?? '', 'base64').toString('utf8'))
+          }
+        })
+        const row = (app?.screenLines() ?? []).findIndex((line, index) => index > 3 && /[a-z]{4}/u.test(line))
+        const word = /[a-z]{4,}/u.exec(app?.screenLines()[row] ?? '')?.[0] ?? 'no text row'
+        const target = row + 1
+        input.write(`\u001b[<0;1;${String(target)}M\u001b[<32;200;${String(target)}M\u001b[<0;200;${String(target)}m`)
+        await expect.poll(() => copies.length).toBe(1)
+        expect(copies[0]).toContain(word)
+        input.write('\u001b[99;9u')
+        await expect.poll(() => copies.length).toBe(2)
+        expect(copies[1]).toBe(copies[0])
+        await expect.poll(() => (app?.screenLines() ?? []).some(line => line.includes('Copied'))).toBe(true)
+        input.write('\u001b[99;9u')
+        expect(draftText(app)).toBe('')
       } finally {
         // Ctrl+U first, so a draft a failed step left behind cannot swallow `/quit`.
         input.write('\u0015/quit\r')

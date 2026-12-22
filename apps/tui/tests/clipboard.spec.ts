@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  copyText,
   readClipboard,
   writeClipboardText,
   type ClipboardCommandResult,
@@ -99,6 +100,32 @@ describe('clipboard capture', () => {
       run,
     })
     expect(calls).toEqual(['wl-copy', 'xclip -selection clipboard -in'])
+  })
+
+  it('also sends a copy through the terminal when the operator may be remote', async () => {
+    const osc = `\u001b]52;c;${Buffer.from('选中 text').toString('base64')}\u0007`
+    const copy = async (env: NodeJS.ProcessEnv, commands: readonly string[], text = '选中 text'): Promise<unknown> => {
+      const sent: string[] = []
+      const result = await copyText(text, {
+        platform: 'linux',
+        env,
+        run: async command => commands.includes(command) ? ok('') : undefined,
+        writeTerminal: (sequence) => { sent.push(sequence) },
+      })
+      return { ...result, sent }
+    }
+    const wayland = { WAYLAND_DISPLAY: 'wayland-0' }
+    expect(await copy(wayland, ['wl-copy'])).toEqual({ native: true, terminal: 'unneeded', sent: [] })
+    expect(await copy({ ...wayland, HERDR_ENV: '1' }, ['wl-copy'])).toEqual({ native: true, terminal: 'sent', sent: [osc] })
+    // No desktop on the remote machine: the terminal is the only way.
+    expect(await copy({ SSH_TTY: '/dev/pts/1' }, [])).toEqual({ native: false, terminal: 'sent', sent: [osc] })
+    expect(await copy({ TMUX: '/tmp/tmux,1,0' }, ['tmux'])).toEqual({ native: false, terminal: 'sent', sent: [] })
+    expect(await copy({ TMUX: '/tmp/tmux,1,0' }, [])).toEqual({
+      native: false, terminal: 'sent', sent: [`\u001bPtmux;\u001b${osc}\u001b\\`],
+    })
+    const large = 'x'.repeat(100_001)
+    expect(await copy({ ...wayland, HERDR_ENV: '1' }, ['wl-copy'], large)).toEqual({ native: true, terminal: 'too-large', sent: [] })
+    await expect(copy({ SSH_TTY: '/dev/pts/1' }, [], large)).rejects.toMatchObject({ code: 'CLIPBOARD_UNAVAILABLE' })
   })
 })
 
