@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
@@ -169,6 +170,70 @@ describe('loop_wakeup Host plugin', () => {
       const task = await ctx.schedule.create(fixedLoopRequest('check CI', 300, sessionId, Date.now()))
       await ctx.schedule.edit({ id: task.id, action: 'update', patch: { active: false } })
       await expect.poll(() => notices.filter(text => text.includes('[SCHEDULE CHANGE]')).length).toBeGreaterThan(0)
+    } finally {
+      await host.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('keeps the model\'s schedule tools away from the tasks of other Sessions', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
+    const overlay = join(directory, 'loop.overlay.yml')
+    await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
+    const host = await launchWebScaffold({ compareReplaySession: false, extraOverlayPath: overlay })
+    try {
+      const { ctx } = host
+      const mine = brandString<SessionId>('tui-loop-mine')
+      const theirs = brandString<SessionId>('tui-loop-theirs')
+      // The preset registers the schedule tools, below the Host root where this plugin listens.
+      const preset = (await ctx.agentPresets.resolve()).id
+      const create = async (sessionId: SessionId) => await ctx.agents.create({
+        sessionId,
+        meta: { cwd: host.workspaceCwd, agentPreset: preset },
+        setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, preset) },
+      })
+      const { agent } = await create(mine)
+      const { agent: other } = await create(theirs)
+      let sequence = 0
+      const call = async (name: string, args: Record<string, unknown>, caller = agent) => {
+        const batch = await ctx.tools.execute({
+          agent: caller,
+          signal: new AbortController().signal,
+          calls: [{ type: 'tool-call', id: brandString<ToolCallId>(`limit-${String(++sequence)}`), name, arguments: JSON.stringify(args) }],
+        })
+        return batch.results[0]?.result
+      }
+      const own = await ctx.schedule.create(fixedLoopRequest('check the build', 300, mine, Date.now()), mine)
+      const foreign = await ctx.schedule.create(fixedLoopRequest('report progress', 300, theirs, Date.now()), theirs)
+      // An edit made from this Session earlier does not hand the loop over.
+      await ctx.schedule.edit({ id: foreign.id, action: 'update', patch: { active: false } }, mine)
+
+      const listed = await call('schedule_list', {})
+      expect(listed?.isError).toBe(false)
+      expect(listed?.value).toMatchObject({ shown: 1, total: 1, offset: 0, items: [{ id: own.id, status: 'active' }] })
+      expect(JSON.stringify(listed?.content)).not.toContain('report progress')
+      expect((await call('schedule_list', { active: false }))?.value).toMatchObject({ total: 0, items: [] })
+      expect((await call('schedule_list', {}, other))?.value).toMatchObject({ total: 1, items: [{ id: foreign.id }] })
+
+      for (const [name, args] of [
+        ['schedule_view', { id: foreign.id }],
+        ['schedule_edit', { id: foreign.id, action: 'update', active: true }],
+        ['schedule_edit', { id: foreign.id, action: 'delete' }],
+      ] as const) {
+        const refused = await call(name, args)
+        expect(refused?.isError).toBe(true)
+        expect(JSON.stringify(refused?.content)).toContain('belongs to another session')
+      }
+      expect(await ctx.schedule.view({ id: foreign.id })).toMatchObject({ status: 'paused' })
+      expect((await call('schedule_edit', { id: own.id, action: 'update', active: false }))?.value).toMatchObject({ status: 'paused' })
+      expect((await call('schedule_edit', { id: foreign.id, action: 'update', active: true }, other))?.value).toMatchObject({ status: 'active' })
+      expect((await call('schedule_view', { id: 'missing' }))?.value).toMatchObject({ code: 'schedule_not_found' })
+
+      expect(JSON.stringify(await ctx.systemPrompt.assemble({ agent }))).toContain('schedule_list leaves them out')
+
+      // A task that opens its own Session is no other Session's, so every Session can manage it.
+      const report = await ctx.schedule.create({ ...fixedLoopRequest('daily report', 300, theirs, Date.now()), target: { kind: 'new', create: {} } }, theirs)
+      expect((await call('schedule_view', { id: report.id }))?.value).toMatchObject({ id: report.id })
     } finally {
       await host.close()
       await rm(directory, { recursive: true, force: true })

@@ -252,6 +252,20 @@ function startedAt(entry: ScheduleCatalogEntry): number {
 }
 
 /**
+ * Whether a task belongs to another Session, so the model of this one must not see or change it.
+ * A `/loop` belongs to the Session it delivers to, even when another Session has edited it. Any other
+ * task that delivers to another Session stays reachable from the Sessions Schedule records as involved,
+ * such as the one that created it. A task that opens a new Session belongs to no Session.
+ * @param entry - a Host task.
+ * @param sessionId - the calling Session.
+ * @returns true when the task is out of reach.
+ */
+export function isForeignTask(entry: ScheduleCatalogEntry, sessionId: SessionId): boolean {
+  if (entry.target.kind !== 'session' || entry.target.sessionId === sessionId) return false
+  return isLoopTask(entry) || !entry.involvedSessionIds.includes(sessionId)
+}
+
+/**
  * The active or paused loop tasks of one Session, oldest first.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
