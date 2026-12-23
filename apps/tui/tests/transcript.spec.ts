@@ -19,7 +19,6 @@ import {
   steerResend,
 } from '../src/transcript.ts'
 import { selfPacedRunText } from '../src/loop.ts'
-import { delegatePrompt } from '../src/delegate.ts'
 
 const sessionId = brandString<SessionId>('session-test')
 
@@ -108,7 +107,7 @@ describe('terminal transcript projection', () => {
   })
 
   it('shows a delegation instruction as the command typed', () => {
-    const text = delegatePrompt({ agent: 'codex', task: 'review the diff', script: '/pkg/bin/dsh-delegate.sh', cwd: '/work', herdr: undefined, runDir: '/state/run-1' })
+    const text = '/codex: delegate the following subtask to the external `codex` coding agent and report the result back to me.\n\nSubtask:\nreview the diff\n\nSteps:\n1. Write a complete, self-contained prompt for codex.'
     const state = applyFollowFrame(initialTranscript(), {
       type: 'event',
       event: { type: 'user/message', seq: 1, time: 1, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } },

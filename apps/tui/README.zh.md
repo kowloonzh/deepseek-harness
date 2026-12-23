@@ -74,16 +74,6 @@ Session 建立前 TUI 先画一帧启动画面（`DeepSeek Harness` 和
 被信号终止和非零退出码都会在结果块中写明。`!` 行不能携带输入框图片，单独的 `!`
 以及 `!=`、`!==` 仍按普通输入处理。
 
-### 委派给其他 agent
-
-`/agy <task>`、`/codex <task>` 和 `/claude <task>` 把一个子任务交给对应的编码 agent。TUI 给 Session 的模型发一条指令：为该 agent 写一份自包含的提示词，并通过 shell 工具在后台用 `bin/dsh-delegate.sh` 运行；job 启动后模型即结束本轮，agent 运行期间 Session 可以继续处理其他消息。模型在这条回复中给出提示词文件路径，并概述它写的提示词；对话记录把这条消息显示为输入的命令，而不是展开后的指令。job 结束时，完成通知（tool-jobs 默认的 `completionDelivery: wakeup`）会开启新的一轮，把 agent 的最终报告带回 Session，模型对照实际改动核对后再回复。
-
-```text
-/codex add unit tests for parseInterval in apps/tui/src/loop.ts
-```
-
-在 Herdr pane 中，agent 运行在同一 workspace 的新 tab 里，打开时不抢焦点，过程可见且不挤占 TUI 的 pane，agent 退出后 tab 自动关闭；不在 Herdr 中或无法打开 tab 时以无头方式运行。两种方式都用打印模式（`agy -p`、`claude -p`、`codex exec`）并跳过权限确认，因为没有人应答；agy 和 claude 以 stream-json 格式输出，由 `bin/dsh-delegate-progress.mjs` 转成实时显示的 agent 文字和工具调用，保存为 `progress.log`，原始事件保存在 `events.jsonl`；TUI 环境中的 `DSH_DELEGATE_AGY_ARGS`、`DSH_DELEGATE_CLAUDE_ARGS` 和 `DSH_DELEGATE_CODEX_ARGS` 会替换这些默认参数；值按空白拆分，空值表示不传任何参数。除非模型传入 `--timeout`，一次运行在一小时后停止；每次运行在 TUI 指定、经 `--run-dir` 传入的目录中保留 `prompt.md`、`result.md` 和 `run.log`，该目录位于 `$XDG_STATE_HOME/dsh-delegate/`（默认 `~/.local/state/dsh-delegate/`）下。这些命令要求 agent 在 Host 的 `PATH` 中；`DSH_URL` 指向其他机器上的 Host 时它们会隐藏，因为脚本由 Host 的 shell 运行。它们还要求 Host 运行在 Linux 或 macOS 上。脚本和 agent 会写工作目录以外的位置，因此模型在这次 shell 调用中申请完全访问权限；会话尚未以完全访问权限运行时会弹出审批。Host 不把 `*_API_KEY` 之类的凭据变量传给它的 shell，因此无头运行的 agent 需要自己已保存的登录状态。超过 120,000 字节的提示词不经命令行传递，改为让 agent 读取 `prompt.md`。agent 在会话的工作目录中工作，运行期间模型不应修改相同的文件。
-
 ## 在 fork 中工作
 
 本分支位于 `deepseek-ai/deepseek-harness` 的 fork 中。把 fork 命名为 `origin`，
@@ -236,7 +226,6 @@ node -v; command -v dsh; readlink -f "$(command -v dsh)"
 - `/swarm <任务>` 为当前会话开启 swarm 模式并发送任务：模型担任协调者，把每个请求拆给子 agent、写清各自的任务说明、安排验证并汇报，自己不动手做。这是给模型的指令，不是工具限制：指令禁止它自己修改文件、构建、测试、部署或写入其他系统，但工具都保留，以便它用少量快速的只读命令查询信息，用来做判断和核对结果。指令也禁止它在回合内等待，以免耗时的部署或测试拖住你的下一条消息。指令要求它并行启动互不依赖的工作，依赖未完成任务的工作则等该任务成功后再启动。该模式对之后的每个请求都有效，恢复会话或重启 Host 后仍保持，直到 `/swarm off`，之后模型恢复自己动手做；单独输入 `/swarm` 只开启模式，不发送任务。开启期间状态行显示 `swarm`，会话同时启用 Agent Teams 及其共享任务板；`/swarm off` 会把它一并关闭，除非它原本就是开启的。`/swarm board` 在面板中列出任务和子 agent，与 `/status` 一样按 Esc 关闭。每个任务带编号（如 `#3`）、负责人和它等待的任务编号，模型使用相同的编号，因此可以直接说“先做 #6”；未完成的任务排在前面，已完成的只列最近五个。每个子 agent 带序号、状态、工作时长和正在做的任务。子 agent 共用同一个工作目录；`/swarm off` 后仍在运行的子 agent 会把手头工作做完。指令要求模型以 `high` 推理强度启动子 agent；子 agent 的输出达到 token 上限时，让它继续做，不另起一个替换它。Host 停止或重启会中断正在运行的子 agent，它们不会自行继续：TUI 重新打开该会话或重新连上时，会列出被中断的子 agent，同时给模型发一条消息，让它检查这些子 agent 留下的内容并安排剩余工作。每次中断只提醒一次；如果中断之后模型已经运行过回合，则不再提醒。协调指令由 `tui-swarm` Host 插件提供，插件更新后需重启正在运行的 Host 才会加载；
 - `/status` 是分页签面板（←/→ 或 Tab 切换，Esc 关闭）：Status 页显示会话标识和设置，Stats 页显示整个会话的对话统计，Context 页显示上下文窗口明细，`/context` 直接打开该页；
 - `/export` 把会话保存为 Markdown，放在 `$DSH_HOME/exports/` 下并打印文件路径（`/export zip` 导出包含子代理和附件的原始日志 ZIP，`/export <path>` 指定文件）；
-- `/agy`、`/codex`、`/claude <task>` 让模型把子任务委派给对应的编码 agent 并核对其报告，详见“委派给其他 agent”；
 - 命令和 `@path` 补全；
 - 当前显示会话的工具审批和 `ask_user_question`；其他会话发起的请求交给 Host 的下一个回答方。问题的布局参考 Claude Code：每个问题一个标签，选项带编号，说明显示在选项下方，最后一行是 `Type something.`。Enter 选中高亮行，`1`-`9` 直接选择对应行，Space 切换多选项，输入文本时按 Esc 回到选项列表；
 - 连续工具调用分组显示数量、名称和 running/failed 状态，Ctrl+O 展开每个工具的完整参数与输出；
