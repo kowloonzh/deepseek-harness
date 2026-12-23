@@ -9,12 +9,15 @@
  * TUI left the Session; past the end time nothing is booked. The TUI's own loop task writes and
  * the tool's run one after another per Session. The TUI writes this plugin into the Web profile
  * patch at the Host root; a root tool registration is inherited by every preset.
+ *
+ * The plugin also limits the model's `schedule_*` tools to the calling Session: Schedule itself lets any
+ * Session list and edit every task on the Host, so a request to start all loops would reach other Sessions'.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
-import { ScheduleInputError } from '@deepseek-ai/dsh-schedule'
+import { ScheduleInputError, formatScheduleLocalTime } from '@deepseek-ai/dsh-schedule'
 import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule'
 import type { ScheduleId } from '@deepseek-ai/dsh-schedule/client'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -22,6 +25,8 @@ import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { CommandDefinitionId } from '@deepseek-ai/dsh-commands/types'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { ContentBlock, UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import {
@@ -33,6 +38,7 @@ import {
   MAX_WAKEUP_SECONDS,
   MIN_WAKEUP_SECONDS,
   fitsBeforeEnd,
+  isForeignTask,
   isRepeatingTask,
   isSelfPacedTask,
   loopEndsAt,
@@ -76,6 +82,66 @@ export function apply(ctx: Context): void {
   const inTurn = sessionQueue()
   ctx.inject(['schedule'], (child) => { registerWakeup(child, inTurn) })
   ctx.inject(['schedule', 'commands'], (child) => { registerLoopCommand(child, inTurn) })
+  ctx.inject(['schedule'], limitScheduleTools)
+  ctx.inject(['schedule', 'systemPrompt'], describeScheduleLimit)
+}
+
+/** Model-visible refusal of a call that names another Session's task. */
+const FOREIGN_TASK = 'This scheduled task belongs to another session, so it cannot be viewed or changed from here. '
+  + 'Tell the user to open that session to manage it.'
+
+const SCHEDULE_LIMIT = 'Scheduled tasks and loops of other sessions are out of reach here: schedule_list leaves them out, and '
+  + 'schedule_view and schedule_edit refuse them. "All loops" or "all scheduled tasks" means those schedule_list returns. '
+  + 'To manage a task of another session, the user opens that session.'
+
+function describeScheduleLimit(ctx: Context): void {
+  ctx.systemPrompt.section({
+    name: 'tui-loop:schedule-limit',
+    order: ctx.systemPrompt.getSectionOrder('TOOL_SCHEDULE') + 1,
+    interpolate: false,
+    text: ({ agent }) => agent !== undefined && ctx.tools.get('schedule_list', agent) !== undefined ? SCHEDULE_LIMIT : '',
+  })
+}
+
+/** Keep the model's Schedule calls within the calling Session; see {@link isForeignTask}. */
+function limitScheduleTools(ctx: Context): void {
+  ctx.on('tools/execute', async (exec, next): Promise<ToolExecutionResult> => {
+    const sessionId = exec.agent?.session.id
+    if (sessionId === undefined) return await next()
+    if (exec.name === 'schedule_view' || exec.name === 'schedule_edit') {
+      const { id } = exec.arguments as { readonly id: string }
+      const task = await ctx.schedule.view({ id: brandString<ScheduleId>(id) })
+      if ('kind' in task && isForeignTask(task, sessionId)) {
+        return { isError: true, error: { message: FOREIGN_TASK }, content: [{ type: 'text', text: `Error: ${FOREIGN_TASK}` }] }
+      }
+      return await next()
+    }
+    if (exec.name !== 'schedule_list') return await next()
+    const result = await next()
+    // The tool resolved and validated the page; a refusal or an input error carries none.
+    const page = result.isError ? undefined : result.value as { readonly limit?: number; readonly offset?: number }
+    if (page?.limit === undefined || page.offset === undefined) return result
+    const { active } = exec.arguments as { readonly active?: boolean }
+    const own = (await ctx.schedule.catalog())
+      .filter(entry => !isForeignTask(entry, sessionId) && (active === undefined || (entry.status === 'active') === active))
+    const items = own.slice(page.offset, page.offset + page.limit).map(listedTask)
+    const value = { items, shown: items.length, total: own.length, limit: page.limit, offset: page.offset } as unknown
+    // A new result object: the registry validates the value and renders its content again.
+    return { isError: false, value: value as Extract<ToolExecutionResult, { readonly isError: false }>['value'], content: [] }
+  })
+}
+
+/** One task as `schedule_list` returns it. */
+function listedTask(entry: ScheduleCatalogEntry): object {
+  const { involvedSessionIds: _involved, createdAt: _created, executionActive: _execution,
+    deliveryFloorEndsAt: _floor, lastDelivery, ...record } = entry
+  return {
+    ...record,
+    scheduledAtLocal: formatScheduleLocalTime(entry, entry.scheduledAt),
+    ...lastDelivery === undefined ? {} : { lastDelivery: {
+      scheduledAt: lastDelivery.scheduledAt, deliveredAt: lastDelivery.deliveredAt, targetSessionId: lastDelivery.targetSessionId,
+    } },
+  }
 }
 
 /** Runs work on one Session's loops after the work already given for that Session. */
