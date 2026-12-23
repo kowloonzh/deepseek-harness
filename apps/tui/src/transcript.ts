@@ -457,8 +457,8 @@ function applyEvent(
       return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text: prompts.map(prompt => `${SCHEDULED_MARK} ${prompt}`).join('\n') }]
     }
     if (source?.kind !== 'user' && source?.kind !== 'retry') return items
-    // The first run of a self-paced `/loop` shows as its prompt, and a delegation as the command
-    // typed, without the model's instruction.
+    // The first run of a self-paced `/loop` shows as its prompt, and a stored delegation as the
+    // command typed, without the model's instruction.
     const text = delegateCommandOfText(promptOfRunText(messageBlocks(data.content).text))
     if (text.trim() === '') return items
     return [...items, { id: `user-${String(event.seq)}`, kind: 'user', text, forkSeq: forkSeqFor(items, event.seq, boundarySeq) }]

@@ -20,7 +20,6 @@ import { TuiRemoteClient } from './remote.ts'
 import { localized, messages } from './locale.ts'
 import { ReadlineEditor } from './readline.ts'
 import { runShellLine, shellLine, shellResultText } from './shell.ts'
-import { delegateAgentArgs, delegateHerdr, delegatePrompt, delegateRunDir, delegateScriptPath, isDelegateAgent, type DelegateAgent } from './delegate.ts'
 import { HerdrReporter } from './herdr.ts'
 import {
   notificationMethod,
@@ -103,7 +102,7 @@ import {
 const LARGE_PASTE_CHARS = 1000
 /** How long `/exit` waits for the host to confirm it cancelled the running turn. */
 const EXIT_CANCEL_WAIT_MS = 3000
-const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'memory', 'swarm', 'retry', 'export', 'agy', 'codex', 'claude', 'exit'] as const
+const LOCAL_COMMANDS = ['help', 'new', 'resume', 'rename', 'model', 'status', 'context', 'queue', 'loop', 'memory', 'swarm', 'retry', 'export', 'exit'] as const
 /**
  * Aliases the terminal accepts without listing them in the slash menu.
  * `/quit` and `/q` are kept so existing habits, launcher scripts, and panes keep working.
@@ -126,9 +125,6 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   swarm: 'Have subagents do this session\'s work while the model coordinates, until /swarm off; /swarm board shows them',
   retry: 'Continue the latest failed turn',
   export: 'Save this session as Markdown (or `zip` for the raw log) and show where',
-  agy: 'Hand a subtask to agy; the model writes its prompt and reports the result',
-  codex: 'Hand a subtask to codex; the model writes its prompt and reports the result',
-  claude: 'Hand a subtask to claude; the model writes its prompt and reports the result',
   exit: 'Interrupt the running turn and exit the TUI',
 }
 const MOUSE_TRACKING_ON = '\u001b[?1000h\u001b[?1002h\u001b[?1006h'
@@ -325,8 +321,6 @@ export class TuiApp {
   private slashCatalogAbort: AbortController | undefined
   private readonly terminalCleanup: () => void
   private readonly herdr: HerdrReporter
-  /** The delegation script, resolved once: neither the environment nor the package changes while running. */
-  private delegateScriptResolved: { readonly path: string | undefined } | undefined
   /** Non-interactive bootstrap requested by `--prompt`; cleared once accepted. */
   private bootstrap: { readonly prompt: string; readonly thenExit: boolean } | undefined
   /** A `--prompt` submission may be aborted while it is in flight. */
@@ -1707,53 +1701,6 @@ export class TuiApp {
       await this.exportSession(line.slice(1 + 'export'.length).trim())
       return
     }
-    if (name !== undefined && isDelegateAgent(name)) await this.runDelegate(name, line.slice(1 + name.length).trim(), this.state.sessionId)
-  }
-
-  /**
-   * Where `/agy`, `/codex`, and `/claude` can run: the delegation script, when this package ships
-   * it and the Host shares this machine (its shell runs the script).
-   * @returns the script path, or undefined when the commands are unavailable.
-   */
-  private delegateScript(): string | undefined {
-    if (this.delegateScriptResolved === undefined) {
-      const configured = this.env.DSH_URL?.trim()
-      const remoteHost = configured !== undefined && configured !== '' && !isLoopbackUrl(configured)
-      this.delegateScriptResolved = { path: remoteHost ? undefined : delegateScriptPath() }
-    }
-    return this.delegateScriptResolved.path
-  }
-
-  /**
-   * `/agy`, `/codex`, `/claude`: ask the Session's model to delegate a subtask to that agent.
-   * @param agent - the external agent.
-   * @param task - text after the command name.
-   * @param sessionId - Session receiving the instruction.
-   */
-  private async runDelegate(agent: DelegateAgent, task: string, sessionId: SessionId): Promise<void> {
-    const script = this.delegateScript()
-    if (script === undefined) {
-      this.setNotice(messages.delegateUnavailable(agent))
-      return
-    }
-    if (task === '') {
-      this.setNotice(messages.delegateUsage(agent))
-      return
-    }
-    const text = delegatePrompt({
-      agent,
-      task,
-      script,
-      cwd: this.state.cwd,
-      herdr: delegateHerdr(this.env),
-      runDir: delegateRunDir(this.env, agent),
-      agentArgs: delegateAgentArgs(this.env, agent),
-    })
-    try {
-      await this.remote.prompt(sessionId, buildPromptContent(text, []), QUEUE_MODE)
-    } catch (error) {
-      this.addError(error)
-    }
   }
 
   /**
@@ -2343,8 +2290,7 @@ export class TuiApp {
   }
 
   private localSlashSuggestions(): SlashSuggestion[] {
-    const delegation = this.delegateScript() !== undefined
-    return LOCAL_COMMANDS.filter(name => delegation || !isDelegateAgent(name)).map(name => ({
+    return LOCAL_COMMANDS.map(name => ({
       name,
       description: LOCAL_COMMAND_DESCRIPTIONS[name],
       source: 'local' as const,
@@ -3559,9 +3505,6 @@ const LOCAL_COMMAND_ARGUMENTS: Partial<Record<(typeof LOCAL_COMMANDS)[number], s
   memory: '[run | note <text> | off | on]',
   swarm: '[<task> | board | off]',
   export: '[zip|path]',
-  agy: '<task>',
-  codex: '<task>',
-  claude: '<task>',
 }
 
 /**
