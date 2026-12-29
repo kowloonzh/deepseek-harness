@@ -14,6 +14,7 @@ import type {
   AskUserQuestionAnswerItem,
 } from '@deepseek-ai/dsh-user-questions/types'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { CommandExecution } from '@deepseek-ai/dsh-commands/types'
 import type { ScheduleCatalogEntry } from '@deepseek-ai/dsh-schedule/client'
 import { copyText, readClipboard, type ClipboardImage } from './clipboard.ts'
 import { TuiRemoteClient } from './remote.ts'
@@ -137,6 +138,18 @@ const DEFAULT_IMAGE_LIMITS = {
 } as const
 /** Inbox target for a submission that starts its own turn, used where no turn can be running. */
 const QUEUE_MODE = 'queue' as const
+/** The one line that waits for an idle agent; with arguments the Host answers with its usage. */
+const COMPACT_LINE = '/compact'
+/** Waits before `/compact` is sent again after a refusal with no turn running, in milliseconds. */
+const COMPACT_RETRY_DELAYS_MS = [500, 2000, 8000] as const
+
+/** A `/compact` the terminal holds until the agent is idle. */
+interface QueuedCompact {
+  /** Refusals so far with no turn running. */
+  readonly refusals: number
+  /** Set while the next try waits for its delay rather than for the turn to end. */
+  readonly timer?: NodeJS.Timeout
+}
 /** How long leaving waits for the current Session's loops to be paused before closing the connection. */
 const LOOP_RELEASE_WAIT_MS = 2_000
 /** Grace after `stop` for `dispose` to finish before the process exits anyway. */
@@ -317,6 +330,10 @@ export class TuiApp {
   private heldKeys: { readonly sequence: string; readonly key: Key }[] = []
   /** While held keys are replayed after an accepted submission. */
   private replayingKeys = false
+  /** A `/compact` waiting for the agent to be idle; it lives in this terminal only. */
+  private queuedCompact: QueuedCompact | undefined
+  /** A `/compact` is at the Host; another one meanwhile would only be refused. */
+  private compacting = false
   private queueEditId: string | undefined
   private slashSuggestions: SlashSuggestion[] = []
   private slashIndex = 0
@@ -768,6 +785,11 @@ export class TuiApp {
       if (this.position.kind === 'reading') {
         this.position = LATEST
         this.requestRender()
+        return
+      }
+      if (this.queuedCompact !== undefined) {
+        this.dropQueuedCompact()
+        this.setNotice(messages.compactCancelled)
         return
       }
       // Escape stops things: it clears the notice, and it interrupts a running turn. Steer
@@ -1675,7 +1697,7 @@ export class TuiApp {
     }
     if (name === 'queue') {
       if (this.state.queue.length === 0) {
-        this.addSystem(messages.queueEmpty)
+        this.addSystem(this.queuedCompact === undefined ? messages.queueEmpty : messages.queueOnlyCompact)
         return
       }
       this.overlay = { kind: 'queue', items: [...this.state.queue], index: 0 }
@@ -2085,8 +2107,64 @@ export class TuiApp {
         this.setNotice(messages.attachmentsUnsupported(slashName(line)))
         return
       case 'command':
-        await this.runHostCommand(line, sessionId)
+        if (line === COMPACT_LINE) await this.compact(sessionId)
+        else await this.runHostCommand(line, sessionId)
     }
+  }
+
+  /**
+   * Run `/compact`, or keep it until the agent is idle: the Host refuses it during a turn.
+   * @param sessionId - Session to compact.
+   */
+  private async compact(sessionId: SessionId): Promise<void> {
+    if (this.queuedCompact !== undefined || this.compacting) return
+    if (this.state.running) {
+      this.queuedCompact = { refusals: 0 }
+      this.requestRender()
+      return
+    }
+    await this.sendCompact(sessionId, 0)
+  }
+
+  /**
+   * Send `/compact` and queue it again when the Host still finds the agent busy: a turn may have
+   * just started, or an interrupted one may still be winding down.
+   * @param sessionId - Session to compact.
+   * @param refusals - refusals so far with no turn running; past the last retry the Host's reason stands.
+   */
+  private async sendCompact(sessionId: SessionId, refusals: number): Promise<void> {
+    this.compacting = true
+    const execution = await this.runHostCommand(COMPACT_LINE, sessionId)
+    this.compacting = false
+    if (!compactRefusedAsBusy(execution) || this.stopped || this.state.sessionId !== sessionId) return
+    if (this.state.running) {
+      this.queuedCompact = { refusals: 0 }
+    } else {
+      const delay = COMPACT_RETRY_DELAYS_MS[refusals]
+      if (delay === undefined) return
+      const timer = setTimeout(() => {
+        this.queuedCompact = { refusals: refusals + 1 }
+        this.runQueuedCompact()
+      }, delay)
+      timer.unref()
+      this.queuedCompact = { refusals, timer }
+    }
+    this.requestRender()
+  }
+
+  /** Send the queued `/compact` once no turn runs; called whenever the Host reports the run state. */
+  private runQueuedCompact(): void {
+    const queued = this.queuedCompact
+    const sessionId = this.state.sessionId
+    if (queued === undefined || queued.timer !== undefined || sessionId === undefined) return
+    if (this.stopped || this.state.running) return
+    this.queuedCompact = undefined
+    void this.sendCompact(sessionId, queued.refusals)
+  }
+
+  private dropQueuedCompact(): void {
+    clearTimeout(this.queuedCompact?.timer)
+    this.queuedCompact = undefined
   }
 
   /**
@@ -2096,8 +2174,9 @@ export class TuiApp {
    * be corrected; a settled command consumes them exactly as a sent prompt would.
    * @param line - the complete slash line.
    * @param sessionId - Session receiving the line, already known to exist.
+   * @returns what the command reported, or undefined when none ran to its end.
    */
-  private async runHostCommand(line: string, sessionId: SessionId): Promise<void> {
+  private async runHostCommand(line: string, sessionId: SessionId): Promise<CommandExecution | undefined> {
     const images = this.draftImages
     const imageCount = images.length
     const submission: PendingSubmission | undefined = imageCount === 0
@@ -2120,13 +2199,15 @@ export class TuiApp {
       if (result === undefined) {
         this.submission = undefined
         await this.submitDirectPrompt(line, false, images)
-        return
+        return undefined
       }
       accepted = true
       if (imageCount > 0) this.draftImages = []
       // The result needs no row here: the Host logs it as `command/done`, which the transcript shows.
+      return result
     } catch (error) {
       this.addError(error)
+      return undefined
     } finally {
       if (this.notice === localized.commandRunning(slashName(line))) this.setNotice(undefined)
       if (submission !== undefined) this.settleSubmission(submission, accepted)
@@ -2284,6 +2365,11 @@ export class TuiApp {
     this.slashIndex = 0
     this.position = LATEST
     if (announce) this.addSystem(localized.opened(sessionId))
+    // A reconnect opens the same Session again and keeps it.
+    if (left !== sessionId && this.queuedCompact !== undefined) {
+      this.dropQueuedCompact()
+      this.addSystem(messages.compactDropped)
+    }
     for (const task of [this.consumeFollow(sessionId, abort), this.consumeControl(abort), this.consumeState(sessionId, abort)]) {
       this.subscriptions.add(task)
       void task.finally(() => { this.subscriptions.delete(task) })
@@ -2417,6 +2503,7 @@ export class TuiApp {
           this.forkCleanup = undefined
           void this.dropForkedQueue(sessionId)
         }
+        this.runQueuedCompact()
         this.requestRender()
       }
     } catch (error) {
@@ -2765,6 +2852,7 @@ export class TuiApp {
       cursor: this.inputCursor,
       images: this.draftImages,
       submission: this.submission,
+      compactQueued: this.queuedCompact !== undefined,
       slashSuggestions: suggestions,
       slashSuggestionIndex: this.slashIndex,
       slashLoading: this.slashLoading,
@@ -2910,6 +2998,7 @@ export class TuiApp {
   setRunning(sessionId: SessionId, running: boolean): void {
     if (this.state.sessionId !== sessionId) return
     this.state = { ...this.state, running }
+    this.runQueuedCompact()
     this.requestRender()
   }
 
@@ -3174,6 +3263,16 @@ type SlashRoute =
   | 'command'
   /** Nothing is dispatched, so the draft and its images stay for correction. */
   | 'refuse'
+
+/**
+ * Whether the Host refused `/compact` because the agent was busy. The Host reports no code with a
+ * command result, so its wording decides; any other failure is final.
+ * @param execution - the command's result, if it reported one.
+ * @returns true when the same line can succeed later.
+ */
+function compactRefusedAsBusy(execution: CommandExecution | undefined): boolean {
+  return execution?.result.kind === 'error' && execution.result.text.includes('the agent is not idle')
+}
 
 /**
  * The bare name a slash line addresses.

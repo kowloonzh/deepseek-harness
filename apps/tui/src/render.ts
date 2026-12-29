@@ -190,6 +190,8 @@ export interface RenderViewOptions {
   readonly cursor: number
   readonly images?: readonly ClipboardImage[]
   readonly submission?: PendingSubmission | undefined
+  /** A `/compact` waits for the agent to be idle. */
+  readonly compactQueued?: boolean
   readonly slashSuggestions?: readonly SlashSuggestion[]
   readonly slashSuggestionIndex?: number
   readonly slashLoading?: boolean
@@ -357,7 +359,12 @@ export class TerminalRenderer {
       ? [statusIndicatorLine(options.state, width, options.runningSince, options.now ?? Date.now())]
       : []
     const flexible = options.overlay === undefined
-      ? [...indicator, ...queueDockLines(options.state.queue, options.submission, width, above - indicator.length)]
+      ? [
+        ...indicator,
+        ...queueDockLines(
+          options.state.queue, options.submission, options.compactQueued === true, width, above - indicator.length,
+        ),
+      ]
       : overlayLines(options.overlay, width, above, options).slice(0, above)
     const pane = [...flexible, ...composer.lines]
     const cursor = { line: flexible.length + composer.cursorLine, column: composer.cursorColumn }
@@ -1704,6 +1711,7 @@ const DOCK_HINT = '    '
 function queueDockLines(
   queue: TranscriptState['queue'],
   submission: PendingSubmission | undefined,
+  compactQueued: boolean,
   width: number,
   limit: number,
 ): string[] {
@@ -1718,6 +1726,8 @@ function queueDockLines(
     lines.push(`${YELLOW}${row(`sending ${submission.mode}: ${submission.text}${images}`)}${RESET}`)
   }
   const budget = Math.max(0, 3 - lines.length)
+  // One row above the messages, so a full dock cannot hide it.
+  if (compactQueued) lines.push(`${DIM}${row(messages.compactQueued)}${RESET}`)
   for (const item of queue.slice(0, budget)) {
     if (item.placement === 'context') {
       // Host-queued context, such as a finished background job: nothing to recall or manage.

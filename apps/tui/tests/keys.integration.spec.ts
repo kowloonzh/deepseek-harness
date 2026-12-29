@@ -237,6 +237,74 @@ describe('composer keys', () => {
     }
   }, 60_000)
 
+  it('queues /compact during a turn, cancels it on Escape, and sends it once the agent is idle', async () => {
+    const terminal = await mountTerminal()
+    const dock = 'queued: /compact'
+    const sent: string[] = []
+    const command = terminal.remote.command.bind(terminal.remote)
+    terminal.remote.command = async (sessionId, line, attachments) => {
+      if (line === '/compact') sent.push(line)
+      return await command(sessionId, line, attachments)
+    }
+    try {
+      await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
+      terminal.input.write('Reply with a one-sentence description of event sourcing, then stop.\r')
+      await expectTurnAcceptsKeys(terminal.screen)
+      // The replayed turn ends on its own schedule; hold the state the keys are pressed in.
+      const sessionId = terminal.sessionId as Parameters<TuiRemoteClient['command']>[0]
+      const app = terminal.app()
+      await expect.poll(() => terminal.screen()).not.toContain('· running')
+      app.setRunning(sessionId, true)
+
+      terminal.input.write('/compact\r')
+      await expect.poll(() => terminal.screen()).toContain(dock)
+      expect(sent).toEqual([])
+
+      // Escape takes back the queued command and leaves the turn alone.
+      terminal.input.write(KEY.escape)
+      await expect.poll(() => terminal.screen()).toContain('Queued /compact cancelled')
+      expect(terminal.screen()).not.toContain(dock)
+      expect(terminal.screen()).toContain('· running')
+
+      terminal.input.write('/compact\r')
+      await expect.poll(() => terminal.screen()).toContain(dock)
+      app.setRunning(sessionId, false)
+      await expect.poll(() => sent).toEqual(['/compact'])
+      await expect.poll(() => terminal.screen()).not.toContain(dock)
+    } finally {
+      await terminal.stop()
+    }
+  }, 60_000)
+
+  it('sends /compact again when the Host refuses it as busy', async () => {
+    const terminal = await mountTerminal()
+    try {
+      await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
+      const sessionId = terminal.sessionId as Parameters<TuiRemoteClient['command']>[0]
+      const command = terminal.remote.command.bind(terminal.remote)
+      const refusals: string[] = []
+      let calls = 0
+      terminal.remote.command = async (id, line, attachments) => {
+        if (line !== '/compact') return await command(id, line, attachments)
+        calls += 1
+        const execution = await command(id, line, attachments)
+        if (execution?.result.kind === 'error') refusals.push(execution.result.text)
+        return execution
+      }
+      terminal.input.write('Reply with a one-sentence description of event sourcing, then stop.\r')
+      await expectTurnAcceptsKeys(terminal.screen)
+      // The terminal takes the agent for idle while the turn still runs, so the real Host refuses.
+      terminal.app().setRunning(sessionId, false)
+      terminal.input.write('/compact\r')
+      await expect.poll(() => refusals.length, { timeout: 10_000 }).toBeGreaterThan(0)
+      expect(refusals[0]).toContain('the agent is not idle')
+      await expect.poll(() => calls > refusals.length, { timeout: 20_000 }).toBe(true)
+      await expect.poll(() => terminal.screen()).not.toContain('queued: /compact')
+    } finally {
+      await terminal.stop()
+    }
+  }, 60_000)
+
   it('folds a large paste, notifies when an unfocused turn ends, and forks on Esc Esc Enter', async () => {
     const terminal = await mountTerminal()
     try {

@@ -288,6 +288,22 @@ describe('terminal rendering', () => {
     expect(frame.text).not.toContain('Alt+Enter')
   })
 
+  it('keeps a queued /compact visible above a full dock', () => {
+    const state = { ...initialTranscript(), running: true }
+    state.queue = [1, 2, 3, 4].map(n => ({
+      id: `q${String(n)}`, placement: 'queued' as const, text: `message ${String(n)}`, imageCount: 0, fileCount: 0, editable: true,
+    }))
+    const view = {
+      rows: 24, columns: 120, state, input: '', cursor: 0,
+      overlay: undefined, expandedTools: false, scroll: LATEST, notice: undefined,
+    }
+    const row = '  ↳ queued: /compact · runs when the agent is idle · Esc cancels'
+    const lines = stripAnsi(renderView({ ...view, compactQueued: true }).text).split('\n')
+    expect(lines).toContain(row)
+    expect(lines.indexOf(row)).toBeLessThan(lines.indexOf('  ↳ queued: message 1'))
+    expect(stripAnsi(renderView(view).text)).not.toContain('/compact')
+  })
+
   it('shows whole-Session turns and steps on the status row, and drops them first when narrow', () => {
     const state = { ...initialTranscript(), cwd: '/work/project' }
     state.stats = { turns: 1, steps: 4, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0 }
