@@ -73,6 +73,15 @@ export class ReadlineEditor {
     this.yankState = undefined
   }
 
+  /**
+   * Move the cursor within the text.
+   * @param cursor - cursor position in Unicode code points, clamped to the text.
+   */
+  moveTo(cursor: number): void {
+    this.index = Math.max(0, Math.min(chars(this.value).length, cursor))
+    this.yankState = undefined
+  }
+
   /** Move one code point left. */
   moveLeft(): void {
     this.index = Math.max(0, this.index - 1)

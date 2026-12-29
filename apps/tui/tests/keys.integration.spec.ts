@@ -180,6 +180,41 @@ describe('composer keys', () => {
     }
   }, 60_000)
 
+  it('moves between the rows of a draft with Up and Down, and walks history only from an empty or recalled one', async () => {
+    const terminal = await mountTerminal(false)
+    const up = '\u001b[A'
+    const down = '\u001b[B'
+    const empty = /│ ❯ +│/u
+    try {
+      await expect.poll(() => terminal.screen()).toContain('deepseek-v4-flash')
+      terminal.input.write('/help\r')
+      await expect.poll(() => terminal.screen()).toContain('Shift+Enter')
+      await expect.poll(() => terminal.screen()).toMatch(empty)
+
+      // Shift+Enter breaks the line; typing after each move shows where the cursor went.
+      terminal.input.write('one\u001b[13;2utwo')
+      terminal.input.write(`${up}A`)
+      await expect.poll(() => terminal.screen()).toMatch(/❯ oneA[^\n]*\n[^\n]*two/u)
+      terminal.input.write(`${down}B`)
+      await expect.poll(() => terminal.screen()).toMatch(/❯ oneA[^\n]*\n[^\n]*twoB/u)
+      // Past the first row Up goes to the start, and more of it leaves the draft in place.
+      terminal.input.write(`${up}${up}${up}C`)
+      await expect.poll(() => terminal.screen()).toMatch(/❯ ConeA[^\n]*\n[^\n]*twoB/u)
+      terminal.input.write(`${down}${down}${down}D`)
+      await expect.poll(() => terminal.screen()).toMatch(/❯ ConeA[^\n]*\n[^\n]*twoBD/u)
+
+      // An empty composer recalls the last message; at either end of it Down moves on.
+      terminal.input.write('\u0003')
+      await expect.poll(() => terminal.screen()).toMatch(empty)
+      terminal.input.write(up)
+      await expect.poll(() => terminal.screen()).toContain('❯ /help')
+      terminal.input.write(down)
+      await expect.poll(() => terminal.screen()).toMatch(empty)
+    } finally {
+      await terminal.stop()
+    }
+  }, 60_000)
+
   it('queues on Enter and only interrupts on Escape', async () => {
     const terminal = await mountTerminal()
     try {

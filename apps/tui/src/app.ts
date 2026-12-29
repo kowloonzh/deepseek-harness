@@ -58,6 +58,7 @@ import {
 import type { LoopCommandRequest, LoopDeleteResult, LoopResumeResult, LoopScheduleApi } from './loop.ts'
 import { TuiError } from './error.ts'
 import {
+  moveCursorByRow,
   selectedText,
   LATEST,
   TerminalRenderer,
@@ -274,6 +275,8 @@ export class TuiApp {
   private draftImages: ClipboardImage[] = []
   private history: string[] = []
   private historyIndex = 0
+  /** Column a run of Up/Down moves keeps to, and the cursor the last of them left. */
+  private rowGoal: { readonly cursor: number; readonly column: number } | undefined
   /** A left press landed on the "back to bottom" control and has not been released yet. */
   private followPressed = false
   /** The command that started this TUI: `dsh tui`, or `dsh-tui` from the standalone package. */
@@ -736,6 +739,8 @@ export class TuiApp {
       return
     }
     if (key.name !== 'escape') this.backtrackPrimed = false
+    const vertical = key.name === 'up' || key.name === 'down' || (key.ctrl && (key.name === 'p' || key.name === 'n'))
+    if (!vertical) this.rowGoal = undefined
     if (key.ctrl && key.name === 'c') {
       this.handleCtrlC()
       return
@@ -855,13 +860,12 @@ export class TuiApp {
     }
     if (key.name === 'mouse-other') return
     // History is oldest-first with the index one past the newest entry, so Up (and Ctrl+P)
-    // steps back to older messages and Down (Ctrl+N) forward to the empty draft.
-    if (key.name === 'up' || (key.ctrl && key.name === 'p')) {
-      this.moveHistory(-1)
-      return
-    }
-    if (key.name === 'down' || (key.ctrl && key.name === 'n')) {
-      this.moveHistory(1)
+    // steps back to older messages and Down (Ctrl+N) forward to the empty draft. In any other
+    // draft they move between its rows.
+    if (vertical) {
+      const direction = key.name === 'up' || key.name === 'p' ? -1 : 1
+      if (this.walksHistory(direction)) this.moveHistory(direction)
+      else this.moveRow(direction)
       return
     }
     if (key.name === 'left') {
@@ -2450,6 +2454,25 @@ export class TuiApp {
   /** Whether the draft is a history entry recalled unchanged. */
   private browsingHistory(): boolean {
     return this.historyIndex < this.history.length && this.editor.text === this.history[this.historyIndex]
+  }
+
+  /**
+   * Whether Up or Down steps through history, by codex's rule: the composer is empty, or it holds a
+   * recalled entry unchanged with the cursor at either end. A draft being written is never replaced.
+   */
+  private walksHistory(direction: -1 | 1): boolean {
+    if (this.input === '') return true
+    if (!this.browsingHistory() || direction < 0 && this.historyIndex === 0) return false
+    const start = this.input.startsWith('!') ? 1 : 0
+    return this.inputCursor <= start || this.inputCursor === Array.from(this.input).length
+  }
+
+  private moveRow(direction: -1 | 1): void {
+    const goal = this.rowGoal?.cursor === this.inputCursor ? this.rowGoal.column : undefined
+    const next = moveCursorByRow(this.input, this.inputCursor, this.stdout.columns, direction, goal)
+    this.editor.moveTo(next.cursor)
+    this.rowGoal = next.goal === undefined ? undefined : { cursor: next.cursor, column: next.goal }
+    this.requestRender()
   }
 
   private moveHistory(direction: number): void {

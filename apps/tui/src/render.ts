@@ -331,7 +331,7 @@ export class TerminalRenderer {
    * @returns exactly `height` rows, the cursor, and the size of each section.
    */
   private compose(options: RenderViewOptions): Omit<RenderedFrame, 'text' | 'paint'> & { readonly lines: string[]; readonly layout: FrameLayout } {
-    const width = Math.max(20, options.columns)
+    const width = frameWidth(options.columns)
     const height = Math.max(10, options.rows)
     const title = options.state.title || messages.unnamedSession
     const runState = options.state.running ? `${YELLOW}${messages.running}${RESET}` : `${GREEN}${messages.idle}${RESET}`
@@ -1866,7 +1866,7 @@ function composerLines(
   const shell = input.startsWith('!')
   const prompt = shell ? `${LIGHT_RED}${BOLD}!${RESET}` : `${CYAN}❯${RESET}`
   const text = shell ? input.slice(1) : input
-  const contentWidth = Math.max(1, width - 5)
+  const contentWidth = composerTextWidth(width)
   const allTextRows = wrapText(text, contentWidth)
   const cursorPosition = wrappedCursor(text, shell ? Math.max(0, cursor - 1) : cursor, contentWidth)
   const chipText = images.map((image, index) => messages.imageChip(index + 1, image.name)).join('  ')
@@ -2277,6 +2277,54 @@ function padAnsi(text: string, width: number): string {
   const cells = displayWidth(visible)
   if (cells > width) return fitAnsi(text, width)
   return `${text}${' '.repeat(width - cells)}`
+}
+
+/** Frame width for a terminal of this many columns. */
+function frameWidth(columns: number): number {
+  return Math.max(20, columns)
+}
+
+/** Cells a composer row leaves for the draft inside a frame of this width. */
+function composerTextWidth(width: number): number {
+  return Math.max(1, width - 5)
+}
+
+/**
+ * Where Up or Down puts the composer cursor: on the row above or below as painted, soft wraps
+ * included, as near to the wanted column as that row allows. As in codex, Up on the first row goes to
+ * the start of the draft and Down on the last row to its end. The hidden `!` of a shell line is not a
+ * position of its own, so the start is behind it.
+ * @param input - the draft.
+ * @param cursor - cursor position in Unicode code points.
+ * @param columns - terminal width.
+ * @param direction - -1 for the row above, 1 for the row below.
+ * @param goal - the column a run of vertical moves started from; the cursor's own when absent.
+ * @returns the new cursor, and the column to pass on while the moves continue; none at either end.
+ */
+export function moveCursorByRow(
+  input: string, cursor: number, columns: number, direction: -1 | 1, goal?: number,
+): { readonly cursor: number; readonly goal?: number } {
+  const hidden = input.startsWith('!') ? 1 : 0
+  const text = input.slice(hidden)
+  const width = composerTextWidth(frameWidth(columns))
+  const length = Array.from(text).length
+  const from = wrappedCursor(text, cursor - hidden, width)
+  const line = from.line + direction
+  if (line < 0) return { cursor: hidden }
+  if (line > wrappedCursor(text, length, width).line) return { cursor: hidden + length }
+  const column = goal ?? from.column
+  // Positions grow with the index, so search for the last one at or before the wanted cell.
+  let low = 0
+  let high = length
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    const at = wrappedCursor(text, middle, width)
+    if (at.line < line || at.line === line && at.column <= column) low = middle
+    else high = middle - 1
+  }
+  // A soft-wrapped row has no position before its first character: the one there ends the row above.
+  if (wrappedCursor(text, low, width).line < line) low += 1
+  return { cursor: hidden + low, goal: column }
 }
 
 function wrappedCursor(input: string, cursor: number, width: number): { line: number; column: number } {

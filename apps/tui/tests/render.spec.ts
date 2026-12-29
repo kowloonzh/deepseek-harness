@@ -8,6 +8,7 @@ import {
   headerRows,
   cacheHitPercent,
   LATEST,
+  moveCursorByRow,
   renderMarkdownLines,
   renderView,
   selectedText,
@@ -1287,5 +1288,33 @@ describe('composer argument hint', () => {
     expect(stripAnsi(frame.text)).toMatch(/│ ❯ \/resume \[session ID or search term\] +│/u)
     expect(frame.text).toContain('\u001b[2m[session ID or search term]')
     expect(stripAnsi(view('/resume ', '[session ID or search term]').text)).toMatch(/│ ❯ \/resume \[session ID/u)
+  })
+})
+
+describe('moveCursorByRow', () => {
+  it('keeps the wanted column across a shorter line and ends at the text ends', () => {
+    const draft = 'abcdef\nxy\nuvwxyz'
+    const middle = moveCursorByRow(draft, 15, 80, -1)
+    expect(middle).toEqual({ cursor: 9, goal: 5 })
+    expect(moveCursorByRow(draft, middle.cursor, 80, -1, middle.goal)).toEqual({ cursor: 5, goal: 5 })
+    expect(moveCursorByRow(draft, middle.cursor, 80, 1, middle.goal)).toEqual({ cursor: 15, goal: 5 })
+    expect(moveCursorByRow(draft, 5, 80, -1)).toEqual({ cursor: 0 })
+    expect(moveCursorByRow(draft, 12, 80, 1)).toEqual({ cursor: 16 })
+    expect(moveCursorByRow('a\n\nb', 3, 80, -1)).toEqual({ cursor: 2, goal: 0 })
+  })
+
+  it('moves by painted rows when a line wraps, counting wide characters as two cells', () => {
+    // A 25-column terminal leaves 20 cells for the draft.
+    const wrapped = 'x'.repeat(50)
+    expect(moveCursorByRow(wrapped, 45, 25, -1)).toEqual({ cursor: 25, goal: 5 })
+    expect(moveCursorByRow(wrapped, 25, 25, 1)).toEqual({ cursor: 45, goal: 5 })
+    expect(moveCursorByRow(wrapped, 0, 25, 1)).toEqual({ cursor: 21, goal: 0 })
+    expect(moveCursorByRow('中文字符\nabcdef', 9, 80, -1)).toEqual({ cursor: 2, goal: 4 })
+    expect(moveCursorByRow('中文字符\nabcdef', 8, 80, -1)).toEqual({ cursor: 1, goal: 3 })
+  })
+
+  it('starts a shell line behind its hidden mark', () => {
+    expect(moveCursorByRow('!ls\npwd', 5, 80, -1)).toEqual({ cursor: 2, goal: 1 })
+    expect(moveCursorByRow('!ls\npwd', 2, 80, -1)).toEqual({ cursor: 1 })
   })
 })
