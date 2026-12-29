@@ -45,18 +45,22 @@ import {
   LOOP_STOPPED_STEER,
   describeLoops,
   fixedLoopRequest,
+  holdTasks,
   isSelfPacedTask,
   intervalLabel,
   loopIntervalMinutes,
   loopTasks,
   parseLoopCommand,
   pauseSessionLoops,
+  releaseTasks,
   remoteLoopApi,
   resumeSessionLoops,
   selfPacedRunText,
   sessionSchedules,
 } from './loop.ts'
-import type { LoopCommandRequest, LoopDeleteResult, LoopResumeResult, LoopScheduleApi } from './loop.ts'
+import type {
+  LoopCommandRequest, LoopDeleteResult, LoopHoldResult, LoopReleaseResult, LoopResumeResult, LoopScheduleApi,
+} from './loop.ts'
 import { TuiError } from './error.ts'
 import {
   moveCursorByRow,
@@ -122,7 +126,7 @@ const LOCAL_COMMAND_DESCRIPTIONS: Readonly<Record<(typeof LOCAL_COMMANDS)[number
   status: 'Show session status',
   context: 'Show context and token usage',
   queue: 'Manage pending messages',
-  loop: 'Repeat a prompt on an interval or at the model\'s pace; /loop lists, /loop stop ends',
+  loop: 'Repeat a prompt on an interval or at the model\'s pace; /loop lists; /loop pause, resume, and stop act on them',
   memory: 'Show memory status; run learns from past sessions now, note adds a note, off/on unloads or loads it',
   swarm: 'Have subagents do this session\'s work while the model coordinates, until /swarm off; /swarm board shows them',
   retry: 'Continue the latest failed turn',
@@ -1866,7 +1870,7 @@ export class TuiApp {
   }
 
   /**
-   * Run one `/loop` line: list, stop, or start a loop in the current Session.
+   * Run one `/loop` line: list, start, pause, resume, or stop loops in the current Session.
    * @param args - text after `/loop`.
    * @param sessionId - the current Session.
    */
@@ -1882,6 +1886,12 @@ export class TuiApp {
           return
         case 'stop':
           await this.stopLoops(sessionId, command.which)
+          return
+        case 'pause':
+          await this.holdLoops(sessionId, command.which)
+          return
+        case 'resume':
+          await this.releaseHeldLoops(sessionId, command.which)
           return
         case 'start':
           await this.startLoop(sessionId, command.prompt, command.intervalSeconds)
@@ -1933,12 +1943,8 @@ export class TuiApp {
    * active task and would book the next run, so stopping its loop also tells it not to.
    */
   private async stopLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
-    const loops = await this.sessionSchedules(sessionId)
-    const chosen = which === 'all' ? loops : loops.slice(which - 1, which)
-    if (which !== 'all' && chosen.length === 0) {
-      this.setNotice(localized.noSuchLoop(which, loops.length))
-      return
-    }
+    const chosen = await this.chosenLoops(sessionId, which)
+    if (chosen === undefined) return
     const ids = chosen.map(entry => entry.id)
     const selfPaced = chosen.some(isSelfPacedTask)
     const deleted = await this.loopRequest<LoopDeleteResult | null>(this.remote, sessionId, { op: 'delete', ids }, async (api) => {
@@ -1951,6 +1957,43 @@ export class TuiApp {
       await this.remote.prompt(sessionId, buildPromptContent(LOOP_STOPPED_STEER, []), 'steer')
     }
     this.addSystem(localized.loopsStopped(chosen.length + (endsRun && !selfPaced ? 1 : 0)))
+  }
+
+  /** The listed tasks a `/loop` number or `all` names, or undefined after telling the user that none has the number. */
+  private async chosenLoops(sessionId: SessionId, which: 'all' | number): Promise<ScheduleCatalogEntry[] | undefined> {
+    const loops = await this.sessionSchedules(sessionId)
+    if (which === 'all') return loops
+    const chosen = loops.slice(Math.max(0, which - 1), which)
+    if (chosen.length > 0) return chosen
+    this.setNotice(localized.noSuchLoop(which, loops.length))
+    return undefined
+  }
+
+  /** Pause one listed loop or every loop of the Session until `/loop resume`, also across leaving the Session. */
+  private async holdLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
+    const chosen = await this.chosenLoops(sessionId, which)
+    if (chosen === undefined) return
+    const ids = chosen.map(entry => entry.id)
+    const { paused, kept } = await this.loopRequest<LoopHoldResult>(this.remote, sessionId, { op: 'hold', ids, all: which === 'all' },
+      async api => ({ paused: await holdTasks(api, sessionId, ids), kept: false }))
+    if (paused === 0) this.setNotice(localized.noLoopToPause)
+    else this.addSystem(localized.loopsPaused(paused, kept))
+  }
+
+  /** Resume one listed loop or every paused loop of the Session. */
+  private async releaseHeldLoops(sessionId: SessionId, which: 'all' | number): Promise<void> {
+    const chosen = await this.chosenLoops(sessionId, which)
+    if (chosen === undefined) return
+    const ids = chosen.map(entry => entry.id)
+    const { running, failed, ended } = await this.loopRequest<LoopReleaseResult>(this.remote, sessionId, { op: 'release', ids },
+      api => releaseTasks(api, sessionId, ids))
+    if (running + failed + ended === 0) {
+      this.setNotice(localized.noLoopToResume)
+      return
+    }
+    if (running > 0) this.addSystem(localized.loopsReleased(running))
+    if (ended > 0) this.addSystem(localized.loopsEnded(ended))
+    if (failed > 0) this.addSystem(localized.loopsNotResumed(failed))
   }
 
   /**
@@ -2038,8 +2081,8 @@ export class TuiApp {
   }
 
   /**
-   * Resume the loops this Session had paused, delete the ones past their 7-day end, and say how
-   * many still run.
+   * Resume the loops paused by leaving this Session, delete the ones past their 7-day end, and say
+   * how many run and how many stay paused.
    */
   private async resumeLoops(sessionId: SessionId): Promise<void> {
     if (this.state.sessionId !== sessionId) return
@@ -2047,11 +2090,13 @@ export class TuiApp {
       const owned = [...this.startedLoopTasks]
       const result = await this.loopRequest<LoopResumeResult | number>(this.remote, sessionId, { op: 'resume', owned },
         api => resumeSessionLoops(api, sessionId, new Set(owned)))
-      // A Host still running an older plugin answers with the number of running loops alone.
-      const { running, failed } = typeof result === 'number' ? { running: result, failed: 0 } : result
+      // A Host still running an older plugin answers without the paused loops, or with the number of running loops alone.
+      const { running, failed, paused = 0 }: Partial<LoopResumeResult> & Omit<LoopResumeResult, 'paused'>
+        = typeof result === 'number' ? { running: result, failed: 0 } : result
       if (this.state.sessionId !== sessionId) return
       if (running > 0) this.addSystem(localized.loopsResumed(running))
       if (failed > 0) this.addSystem(localized.loopsNotResumed(failed))
+      if (paused > 0) this.addSystem(localized.loopsStayPaused(paused))
     } catch (error) {
       // The resume is best effort; /loop still lists paused loops and /loop stop ends them.
       void error
@@ -3623,7 +3668,7 @@ export function modelPicker(catalog: ModelCatalog): ModelPicker {
 const LOCAL_COMMAND_ARGUMENTS: Partial<Record<(typeof LOCAL_COMMANDS)[number], string>> = {
   resume: '[session ID or search term]',
   rename: '<name>',
-  loop: '[interval] <prompt> | stop [n]',
+  loop: '[interval] <prompt> | pause [n] | resume [n] | stop [n]',
   memory: '[run | note <text> | off | on]',
   swarm: '[<task> | board | off]',
   export: '[zip|path]',

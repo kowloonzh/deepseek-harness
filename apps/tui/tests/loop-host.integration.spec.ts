@@ -116,7 +116,16 @@ describe('loop_wakeup Host plugin', () => {
       expect(created?.result.kind).toBe('success')
       expect((await run({ op: 'pause', owned: [] }))?.result.kind).toBe('success')
       expect((await tasks()).map(entry => entry.status)).toEqual(['paused'])
-      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ kind: 'success', text: '{"running":1,"failed":0}' })
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ kind: 'success', text: '{"running":1,"failed":0,"paused":0}' })
+      expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
+
+      // A loop the user pauses stays paused through leaving and opening the Session, until it is resumed.
+      const held = (await tasks()).map(entry => entry.id)
+      expect((await run({ op: 'hold', ids: held, all: true }))?.result).toMatchObject({ text: '{"paused":1,"kept":true}' })
+      await run({ op: 'pause', owned: [] })
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":0,"failed":0,"paused":1}' })
+      expect((await tasks()).map(entry => entry.status)).toEqual(['paused'])
+      expect((await run({ op: 'release', ids: held }))?.result).toMatchObject({ text: '{"running":1,"failed":0,"ended":0}' })
       expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
       expect((await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) }))?.result.kind).toBe('success')
       expect(await tasks()).toEqual([])
@@ -129,9 +138,9 @@ describe('loop_wakeup Host plugin', () => {
         timing: { kind: 'after', after_seconds: 1 },
         target: { kind: 'session', sessionId },
       }, sessionId)
-      await ctx.schedule.edit({ id: overdue.id, action: 'update', patch: { active: false } }, sessionId)
+      await run({ op: 'pause', owned: [] })
       await expect.poll(() => Date.now(), { timeout: 5000 }).toBeGreaterThan(Date.parse(overdue.scheduledAt))
-      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":1,"failed":0}' })
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":1,"failed":0,"paused":0}' })
       expect((await tasks()).map(entry => entry.status)).toEqual(['active'])
       await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) })
 
@@ -154,6 +163,16 @@ describe('loop_wakeup Host plugin', () => {
       expect((await tasks()).map(entry => [entry.status, loopEndsAt(entry)])).toEqual([['paused', endsAt]])
       await wakeup('in-flight')
       expect((await tasks()).map(entry => [entry.status, entry.prompt])).toEqual([['paused', selfPacedRunText('watch the deploy', endsAt)]])
+      // The run it booked took over the record, so opening the Session resumes it.
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":1,"failed":0,"paused":0}' })
+      await run({ op: 'delete', ids: (await tasks()).map(entry => entry.id) })
+
+      // Pausing every loop holds a run at work too: what it books stays paused when the Session is opened.
+      say(selfPacedRunText('watch the deploy', endsAt))
+      expect((await run({ op: 'hold', ids: [], all: true }))?.result).toMatchObject({ text: '{"paused":1,"kept":true}' })
+      await wakeup('held')
+      expect((await run({ op: 'resume', owned: [] }))?.result).toMatchObject({ text: '{"running":0,"failed":0,"paused":1}' })
+      say(selfPacedRunText('watch the deploy', endsAt))
       const ids = (await tasks()).map(entry => entry.id)
       expect((await run({ op: 'delete', ids }))?.result).toMatchObject({ text: '{"inFlight":true}' })
       say(LOOP_STOPPED_STEER)

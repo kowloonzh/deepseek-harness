@@ -64,6 +64,9 @@
       "path": "../../packages/session/session-projection"
     },
     {
+      "path": "../../packages/storage/storage-domain"
+    },
+    {
       "path": "../../packages/subagent/subagent"
     },
     {

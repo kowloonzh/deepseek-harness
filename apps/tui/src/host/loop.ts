@@ -5,8 +5,8 @@
  * Each call replaces the calling Session's pending self-paced run with a one-shot Host Schedule
  * task that delivers the run text back to that Session after `delay_seconds`, or with nothing when
  * `stop` is set, so a Session never holds two pending wakeups. The new run keeps the prompt and the
- * end time of the run that books it, and stays paused when the replaced one was paused because the
- * TUI left the Session; past the end time nothing is booked. The TUI's own loop task writes and
+ * end time of the run that books it, and stays paused when the replaced one was paused, by leaving the
+ * Session or by `/loop pause`; past the end time nothing is booked. The TUI's own loop task writes and
  * the tool's run one after another per Session. The TUI writes this plugin into the Web profile
  * patch at the Host root; a root tool registration is inherited by every preset.
  *
@@ -27,8 +27,10 @@ import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { ContentBlock, UserMessage } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
+import { z } from 'zod'
 import {
   INVALID_LOOP_REQUEST,
   LOOP_COMMAND,
@@ -38,6 +40,7 @@ import {
   MAX_WAKEUP_SECONDS,
   MIN_WAKEUP_SECONDS,
   fitsBeforeEnd,
+  holdTasks,
   isForeignTask,
   isRepeatingTask,
   isSelfPacedTask,
@@ -45,12 +48,13 @@ import {
   loopTasks,
   parseLoopCommandRequest,
   pauseSessionLoops,
+  releaseTasks,
   resumeSessionLoops,
   selfPacedRunOf,
   selfPacedRunRequest,
   sessionSchedules,
 } from '../loop.ts'
-import type { LoopCommandRequest, LoopDeleteResult, LoopScheduleApi, SelfPacedRun } from '../loop.ts'
+import type { AutoPauseRecord, LoopCommandRequest, LoopDeleteResult, LoopHoldResult, LoopScheduleApi, SelfPacedRun } from '../loop.ts'
 
 /** Plugin name registered with the Loader. */
 export const name = 'tui-loop'
@@ -80,11 +84,33 @@ type WakeupResult =
  */
 export function apply(ctx: Context): void {
   const inTurn = sessionQueue()
-  ctx.inject(['schedule'], (child) => { registerWakeup(child, inTurn) })
-  ctx.inject(['schedule', 'commands'], (child) => { registerLoopCommand(child, inTurn) })
+  ctx.inject(['schedule', 'storageDomain'], async (child) => {
+    const domain = await child.storageDomain.open(loopDomain)
+    child.effect(() => () => domain.close())
+    const table = domain.table('left')
+    const records: AutoPauseRecords = sessionId => ({
+      ids: () => table.get(sessionId) ?? [],
+      replace: async (ids) => {
+        if (ids.length > 0) await table.put(sessionId, ids)
+        else await table.delete(sessionId)
+      },
+    })
+    registerWakeup(child, inTurn, records)
+    child.inject(['commands'], (inner) => { registerLoopCommand(inner, inTurn, records) })
+  })
   ctx.inject(['schedule'], limitScheduleTools)
   ctx.inject(['schedule', 'systemPrompt'], describeScheduleLimit)
 }
+
+/** Per Session, the ids of the loop tasks paused because the TUI left it. */
+const loopDomain = defineDomain({
+  name: 'tui_loop',
+  version: 1,
+  tables: { left: domainTable<SessionId, readonly string[]>(z.array(z.string())) },
+})
+
+/** The stored {@link AutoPauseRecord} of a Session. */
+type AutoPauseRecords = (sessionId: SessionId) => AutoPauseRecord
 
 /** Model-visible refusal of a call that names another Session's task. */
 const FOREIGN_TASK = 'This scheduled task belongs to another session, so it cannot be viewed or changed from here. '
@@ -213,7 +239,7 @@ function messageText(message: UserMessage): string {
  * Schedule sends that Session no change notice for them. Each request touches only tasks that
  * deliver to that Session; the result text is JSON.
  */
-function registerLoopCommand(ctx: Context, inTurn: SessionQueue): void {
+function registerLoopCommand(ctx: Context, inTurn: SessionQueue, records: AutoPauseRecords): void {
   ctx.effect(() => ctx.commands.register({
     definitionId: brandString<CommandDefinitionId>('@deepseek-ai/dsh-tui-loop'),
     name: LOOP_COMMAND,
@@ -231,7 +257,8 @@ function registerLoopCommand(ctx: Context, inTurn: SessionQueue): void {
         remove: async (id) => { await ctx.schedule.edit({ id, action: 'delete' }, sessionId, signal) },
       }
       try {
-        return { kind: 'success', text: JSON.stringify(await inTurn(sessionId, () => runLoopRequest(api, invocation.agent, request))) }
+        const result = await inTurn(sessionId, () => runLoopRequest(api, invocation.agent, request, records(sessionId)))
+        return { kind: 'success', text: JSON.stringify(result) }
       } catch (error: unknown) {
         return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
       }
@@ -239,7 +266,9 @@ function registerLoopCommand(ctx: Context, inTurn: SessionQueue): void {
   }), `${LOOP_COMMAND} command`)
 }
 
-async function runLoopRequest(api: LoopScheduleApi, agent: Agent, request: LoopCommandRequest): Promise<unknown> {
+async function runLoopRequest(
+  api: LoopScheduleApi, agent: Agent, request: LoopCommandRequest, record: AutoPauseRecord,
+): Promise<unknown> {
   const sessionId = agent.session.id
   switch (request.op) {
     case 'create': {
@@ -253,10 +282,17 @@ async function runLoopRequest(api: LoopScheduleApi, agent: Agent, request: LoopC
       return { inFlight: await pendingSelfPacedRun(agent) !== undefined } satisfies LoopDeleteResult
     }
     case 'pause':
-      await pauseSessionLoops(api, sessionId, new Set(request.owned), await pendingSelfPacedRun(agent))
+      await pauseSessionLoops(api, sessionId, new Set(request.owned), await pendingSelfPacedRun(agent), record)
       return null
     case 'resume':
-      return await resumeSessionLoops(api, sessionId, new Set(request.owned), await pendingSelfPacedRun(agent))
+      return await resumeSessionLoops(api, sessionId, new Set(request.owned), await pendingSelfPacedRun(agent), record)
+    case 'hold': {
+      const paused = await holdTasks(api, sessionId, request.ids, request.all ? await pendingSelfPacedRun(agent) : undefined)
+      await record.replace(record.ids().filter(id => !request.ids.includes(id)))
+      return { paused, kept: true } satisfies LoopHoldResult
+    }
+    case 'release':
+      return await releaseTasks(api, sessionId, request.ids, await pendingSelfPacedRun(agent))
     default: {
       const unreachable: never = request
       throw new Error(`unknown tui-loop request ${JSON.stringify(unreachable)}`)
@@ -264,7 +300,7 @@ async function runLoopRequest(api: LoopScheduleApi, agent: Agent, request: LoopC
   }
 }
 
-function registerWakeup(ctx: Context, inTurn: SessionQueue): void {
+function registerWakeup(ctx: Context, inTurn: SessionQueue, records: AutoPauseRecords): void {
   ctx.tools.register(defineTool({
     name: LOOP_WAKEUP_TOOL,
     host: 'independent',
@@ -297,7 +333,7 @@ function registerWakeup(ctx: Context, inTurn: SessionQueue): void {
           return { code: 'fixed_loop', message: 'This prompt already repeats on a fixed interval; nothing needs booking.' }
         }
         // Every earlier link of the Session's self-paced loop, delivered or pending, gives way to the
-        // new one, which keeps the loop's end time and stays paused while the TUI has left the Session.
+        // new one, which keeps the loop's end time and stays paused when they are.
         const links = loopTasks(catalog, sessionId).filter(isSelfPacedTask)
         const ends = links.map(loopEndsAt).filter(time => time !== undefined)
         const endsAt = active?.endsAt ?? (ends.length === 0 ? Date.now() + LOOP_LIFETIME_MS : Math.max(...ends))
@@ -308,6 +344,8 @@ function registerWakeup(ctx: Context, inTurn: SessionQueue): void {
           ? undefined
           : await ctx.schedule.create(selfPacedRunRequest({ prompt, endsAt }, sessionId, delaySeconds), sessionId, exec.signal)
         if (task !== undefined && links.some(entry => entry.status === 'paused')) {
+          const record = records(sessionId)
+          if (links.some(entry => record.ids().includes(entry.id))) await record.replace([...record.ids(), task.id])
           await ctx.schedule.edit({ id: task.id, action: 'update', patch: { active: false } }, sessionId, exec.signal)
         }
         for (const entry of links) await ctx.schedule.edit({ id: entry.id, action: 'delete' }, sessionId, exec.signal)

@@ -20,7 +20,8 @@ export const messages = {
     '/context          show context usage (the Context tab of /status)',
     '/queue            manage pending messages',
     '/loop [interval] <prompt>  repeat a prompt every interval (5m, 2h, ... or "every 10 minutes"),',
-    '                  or at the model\'s own pace without one; /loop lists, /loop stop [n] ends',
+    '                  or at the model\'s own pace without one; /loop lists,',
+    '                  /loop pause [n], /loop resume [n], and /loop stop [n] act on one or all',
     '/memory [run|note <text>|off|on]  show memory status; run learns from past sessions now;',
     '                  note adds a note for the next consolidation; off/on unloads or loads the plugin',
     '/swarm [<task>|board|off]  have subagents do this session\'s work while the model coordinates;',
@@ -166,13 +167,22 @@ export const messages = {
 
 export const localized = {
   opened: (sessionId: string): string => `Opened ${sessionId}`,
-  selfPacedLoopStarted: 'Loop started with no fixed interval: after each run the model books the next one (loop_wakeup) or ends the loop.\n/loop lists loops; /loop stop ends them. Loops pause when this terminal leaves the session, resume when a terminal opens it again, and end after 7 days.',
+  selfPacedLoopStarted: 'Loop started with no fixed interval: after each run the model books the next one (loop_wakeup) or ends the loop.\n/loop lists loops; /loop pause holds them and /loop stop ends them. Loops pause when this terminal leaves the session, resume when a terminal opens it again, and end after 7 days.',
   fixedLoopStarted: (interval: string, rounded: boolean, nextRun: string): string =>
-    `Loop started: every ${interval}${rounded ? ' (rounded up to whole minutes)' : ''}, running now and next at ${new Date(nextRun).toLocaleTimeString()}; it ends after 7 days.\n/loop lists loops; /loop stop ends them. Loops pause when this terminal leaves the session and resume when a terminal opens it again.`,
+    `Loop started: every ${interval}${rounded ? ' (rounded up to whole minutes)' : ''}, running now and next at ${new Date(nextRun).toLocaleTimeString()}; it ends after 7 days.\n/loop lists loops; /loop pause holds them and /loop stop ends them. Loops pause when this terminal leaves the session and resume when a terminal opens it again.`,
   noSuchLoop: (index: number, count: number): string => count === 0
-    ? 'No loops to stop in this session'
+    ? 'No loops in this session'
     : `No loop ${String(index)}: this session has ${String(count)} (see /loop)`,
   loopsStopped: (count: number): string => count === 1 ? 'Stopped 1 loop' : `Stopped ${String(count)} loops`,
+  loopsPaused: (count: number, kept: boolean): string =>
+    `Paused ${count === 1 ? '1 loop' : `${String(count)} loops`} until /loop resume.${kept ? '' : ' This Host runs no current tui-loop plugin, so opening the session again also resumes loops.'}`,
+  loopsReleased: (count: number): string => count === 1 ? 'Resumed 1 loop' : `Resumed ${String(count)} loops`,
+  loopsEnded: (count: number): string =>
+    `${count === 1 ? '1 loop was' : `${String(count)} loops were`} past the 7-day end and ${count === 1 ? 'is' : 'are'} deleted`,
+  loopsStayPaused: (count: number): string =>
+    `${count === 1 ? '1 loop stays' : `${String(count)} loops stay`} paused in this session. /loop lists them; /loop resume starts them.`,
+  noLoopToPause: 'No running loop to pause (see /loop)',
+  noLoopToResume: 'No paused loop to resume (see /loop)',
   loopsResumed: (count: number): string =>
     `${count === 1 ? '1 loop runs' : `${String(count)} loops run`} in this session again. /loop lists them; /loop stop ends them.`,
   loopsNotResumed: (count: number): string =>

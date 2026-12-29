@@ -465,7 +465,7 @@ describe('terminal prompt lifecycle', () => {
   it.each([
     ['the tui-loop command', true],
     ['the Remote fallback', false],
-  ])('starts, lists, and stops loops, pauses them on exit, and resumes them on reopen, through %s', async (_label, plugin) => {
+  ])('starts, lists, pauses, resumes, and stops loops, pauses them on exit, and resumes them on reopen, through %s', async (_label, plugin) => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-loop-'))
     const overlay = join(directory, 'loop.overlay.yml')
     await writeFile(overlay, entryBlock(resolve(import.meta.dirname, '../src/host/loop.ts'), LOOP_ENTRY))
@@ -518,6 +518,18 @@ describe('terminal prompt lifecycle', () => {
       input.write('/loop\r')
       await expect.poll(frame).toContain('1. [loop] every 5m · check the build  (next run in 5m)')
 
+      input.write('/loop resume\r')
+      await expect.poll(frame).toContain('No paused loop to resume')
+      input.write('/loop pause 1\r')
+      await expect.poll(frame).toContain('Paused 1 loop until /loop resume.')
+      expect(await statuses()).toEqual(['/loop · every 5m · check the build: paused'])
+      expect(frame().includes('no current tui-loop plugin')).toBe(!plugin)
+      input.write('/loop pause\r')
+      await expect.poll(frame).toContain('No running loop to pause')
+      input.write('/loop resume 1\r')
+      await expect.poll(frame).toContain('Resumed 1 loop')
+      expect(await statuses()).toEqual(['/loop · every 5m · check the build: active'])
+
       input.write('/loop stop 2\r')
       await expect.poll(frame).toContain('No loop 2: this session has 1')
       input.write('/loop stop\r')
@@ -547,6 +559,12 @@ describe('terminal prompt lifecycle', () => {
       await expect.poll(frame).toContain('2. [schedule] every 5m · Scan mentions')
       expect(frame()).toContain('1. [loop] every 2h · CI watch')
 
+      // Only the Host plugin can tell a loop the user paused from one paused on exit.
+      input.write('/loop 10m hold me\r')
+      await expect.poll(frame).toContain('Loop started: every 10m')
+      input.write('/loop pause 3\r')
+      await expect.poll(frame).toContain('Paused 1 loop until /loop resume.')
+
       // /rename stores a user-owned title on the Host and shows it in the header at once.
       input.write('/rename\r')
       await expect.poll(frame).toContain('Usage: /rename <name>')
@@ -574,7 +592,7 @@ describe('terminal prompt lifecycle', () => {
     }
     try {
       // Exit pauses the loop this terminal started, retitled or not, and leaves the model's task running.
-      await expect.poll(statuses).toEqual(['CI watch: paused', 'Scan mentions: active'])
+      await expect.poll(statuses).toEqual(['/loop · every 10m · hold me: paused', 'CI watch: paused', 'Scan mentions: active'])
 
       // Reopening the Session resumes it; a loop past its 7-day end is deleted instead.
       const expired = await observer.createSchedule({
@@ -598,8 +616,10 @@ describe('terminal prompt lifecycle', () => {
         onApp: (value) => { reopened = value },
       })
       try {
-        await expect.poll(() => (reopened?.screenLines() ?? []).join('\n')).toContain('1 loop runs in this session again')
-        await expect.poll(statuses).toEqual(['CI watch: active', 'Scan mentions: active'])
+        await expect.poll(() => (reopened?.screenLines() ?? []).join('\n')).toContain(plugin ? '1 loop stays paused in this session' : '2 loops run in this session again')
+        await expect.poll(statuses).toEqual([
+          `/loop · every 10m · hold me: ${plugin ? 'paused' : 'active'}`, 'CI watch: active', 'Scan mentions: active',
+        ])
       } finally {
         reopenInput.write('\u0003/quit\r')
         await rerun

@@ -11,11 +11,13 @@ import {
   loopTasks,
   isLoopTask,
   fixedLoopRequest,
+  holdTasks,
   isRepeatingTask,
   loopTitle,
   parseLoopCommand,
   pauseSessionLoops,
   promptOfRunText,
+  releaseTasks,
   resumeSessionLoops,
   scheduledPrompts,
   selfPacedRunOf,
@@ -24,7 +26,7 @@ import {
   sessionLoops,
   sessionSchedules,
 } from '../src/loop.ts'
-import type { LoopScheduleApi } from '../src/loop.ts'
+import type { AutoPauseRecord, LoopScheduleApi } from '../src/loop.ts'
 import { clampDelay } from '../src/host/loop.ts'
 
 const SESSION = brandString<SessionId>('session-a')
@@ -48,6 +50,13 @@ function fixedLoopRequestTiming(): Partial<ScheduleCatalogEntry> {
 }
 
 describe('parseLoopCommand', () => {
+  it('pauses and resumes with the same arguments as stop, and reads longer text as a prompt', () => {
+    expect(parseLoopCommand(' pause ')).toEqual({ kind: 'pause', which: 'all' })
+    expect(parseLoopCommand('Pause ALL')).toEqual({ kind: 'pause', which: 'all' })
+    expect(parseLoopCommand('resume 2')).toEqual({ kind: 'resume', which: 2 })
+    expect(parseLoopCommand('pause the music')).toEqual({ kind: 'start', prompt: 'pause the music' })
+  })
+
   it('lists with no arguments and stops with stop, stop all, or stop n', () => {
     expect(parseLoopCommand('  ')).toEqual({ kind: 'list' })
     expect(parseLoopCommand('stop')).toEqual({ kind: 'stop', which: 'all' })
@@ -241,7 +250,7 @@ describe('pausing and resuming', () => {
   it('books an overdue self-paced run again, although Schedule refuses to resume it', async () => {
     const overdue = link('watch', later(-60_000), { status: 'paused' })
     const api = schedule([overdue], [overdue.id])
-    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 0 })
+    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 0, paused: 0 })
     expect(api.entries.map(item => [item.status, item.prompt])).toEqual([['active', overdue.prompt]])
     expect(Date.parse(api.entries[0]?.scheduledAt ?? '')).toBeGreaterThan(Date.now())
   })
@@ -249,7 +258,7 @@ describe('pausing and resuming', () => {
   it('resumes the other loops when one is refused', async () => {
     const refused = fixed('a', { status: 'paused' })
     const api = schedule([refused, fixed('b', { status: 'paused' })], [refused.id])
-    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 1 })
+    expect(await resumeSessionLoops(api, SESSION, new Set())).toEqual({ running: 1, failed: 1, paused: 0 })
     expect(api.entries.map(item => item.status)).toEqual(['paused', 'active'])
   })
 
@@ -258,8 +267,40 @@ describe('pausing and resuming', () => {
     const api = schedule([link('watch', later(-60_000), { status: 'ended' })])
     await pauseSessionLoops(api, SESSION, new Set(), run)
     expect(api.entries.map(item => item.status)).toEqual(['ended', 'paused'])
-    expect(await resumeSessionLoops(api, SESSION, new Set(), run)).toEqual({ running: 1, failed: 0 })
+    expect(await resumeSessionLoops(api, SESSION, new Set(), run)).toEqual({ running: 1, failed: 0, paused: 0 })
     expect(api.entries).toEqual([])
+  })
+
+  /** A record kept in memory. */
+  function memoryRecord(): AutoPauseRecord {
+    let ids: readonly string[] = []
+    return { ids: () => ids, replace: async (next) => { ids = next } }
+  }
+
+  it('resumes on opening only what leaving paused, and keeps a refused loop for the next opening', async () => {
+    const held = fixed('held')
+    const refused = fixed('refused')
+    const api = schedule([held, refused, fixed('other')], [refused.id])
+    const record = memoryRecord()
+    expect(await holdTasks(api, SESSION, [held.id])).toBe(1)
+    expect(await holdTasks(api, SESSION, [held.id])).toBe(0)
+    await pauseSessionLoops(api, SESSION, new Set(), undefined, record)
+    expect(api.entries.map(item => item.status)).toEqual(['paused', 'paused', 'paused'])
+    expect(await resumeSessionLoops(api, SESSION, new Set(), undefined, record)).toEqual({ running: 1, failed: 1, paused: 1 })
+    expect(api.entries.map(item => item.status)).toEqual(['paused', 'paused', 'active'])
+    expect(record.ids()).toEqual([refused.id])
+    expect(await releaseTasks(api, SESSION, [held.id, refused.id])).toEqual({ running: 1, failed: 1, ended: 0 })
+    expect(api.entries.map(item => item.status)).toEqual(['active', 'paused', 'active'])
+  })
+
+  it('deletes a held loop past its 7-day end, but never another scheduled task', async () => {
+    const over = link('old', later(60_000), { status: 'paused', prompt: selfPacedRunText('old', Date.now() - 1000) })
+    const task = entry('Scan', later(60_000), {
+      kind: 'rrule', rrule: 'DTSTART:20200101T000000Z\nRRULE:FREQ=MINUTELY;INTERVAL=5;UNTIL=20200102T000000Z', status: 'paused',
+    })
+    const api = schedule([over, task], [task.id])
+    expect(await releaseTasks(api, SESSION, [over.id, task.id])).toEqual({ running: 0, failed: 1, ended: 1 })
+    expect(api.entries.map(item => item.title)).toEqual(['Scan'])
   })
 
   it('does not revive a stopped self-paced loop', async () => {

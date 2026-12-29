@@ -10,7 +10,9 @@
  * {@link LOOP_TITLE_PREFIX}, identifies a loop task, so one the model retitled still counts.
  *
  * A loop follows its Session, not a terminal: the TUI pauses a Session's loops when it leaves the
- * Session and resumes them when it opens the Session again, deleting the ones past their end.
+ * Session and resumes them when it opens the Session again, deleting the ones past their end. A loop
+ * paused any other way, such as with `/loop pause`, stays paused until it is resumed; the Host plugin
+ * tells the two apart with an {@link AutoPauseRecord}.
  *
  * The `/loop` listing also shows the Session's other active tasks, since the model can start its
  * own recurring task with `schedule_create`. Each row's pace is read from the task's timing, not its title.
@@ -41,7 +43,7 @@ const TRAILING_INTERVAL = /\s+every\s+(\d+\s*)?(s|secs?|seconds?|m|mins?|minutes
 /** What one `/loop` line asks for. */
 export type LoopCommand =
   | { readonly kind: 'list' }
-  | { readonly kind: 'stop'; readonly which: 'all' | number }
+  | { readonly kind: 'stop' | 'pause' | 'resume'; readonly which: 'all' | number }
   /** `intervalSeconds` is undefined for a self-paced loop. */
   | { readonly kind: 'start'; readonly prompt: string; readonly intervalSeconds?: number }
   | { readonly kind: 'invalid'; readonly message: string }
@@ -50,18 +52,21 @@ export type LoopCommand =
  * Read the text after `/loop`.
  *
  * The interval is a leading token such as `5m` (units `s`, `m`, `h`, `d`) or a trailing clause
- * such as `every 2 hours`; without one the loop is self-paced. `stop` alone, with `all`, or with
- * a list number stops loops instead.
+ * such as `every 2 hours`; without one the loop is self-paced. `stop`, `pause`, or `resume` alone,
+ * with `all`, or with a list number acts on the Session's loops instead.
  * @param args - text after `/loop`, untrimmed.
  * @returns the parsed request.
  */
 export function parseLoopCommand(args: string): LoopCommand {
   const text = args.trim()
   if (text === '') return { kind: 'list' }
-  const stop = /^stop(?:\s+(all|\d+))?$/iu.exec(text)
-  if (stop !== null) {
-    const which = stop[1]
-    return { kind: 'stop', which: which === undefined || which.toLowerCase() === 'all' ? 'all' : Number(which) }
+  const action = /^(stop|pause|resume)(?:\s+(all|\d+))?$/iu.exec(text)
+  if (action !== null) {
+    const which = action[2]
+    return {
+      kind: (action[1] ?? '').toLowerCase() as 'stop' | 'pause' | 'resume',
+      which: which === undefined || which.toLowerCase() === 'all' ? 'all' : Number(which),
+    }
   }
   const leading = LEADING_INTERVAL.exec(text)
   if (leading !== null) {
@@ -226,9 +231,9 @@ export function promptOfRunText(text: string): string {
 }
 
 /**
- * Every active or paused task that delivers to one Session, oldest first: what `/loop` lists and
- * stops. The order stays the same as tasks run, so a `/loop stop <n>` number keeps naming the
- * same task; a new task is listed last.
+ * Every active or paused task that delivers to one Session, oldest first: what `/loop` lists,
+ * pauses, resumes, and stops. The order stays the same as tasks run, so a list number keeps naming
+ * the same task; a new task is listed last.
  * @param catalog - every Host task.
  * @param sessionId - the Session.
  * @returns its tasks, loops and others alike.
@@ -344,7 +349,7 @@ function durationLabel(seconds: number): string {
 }
 
 /**
- * One line per task for `/loop`, numbered for `/loop stop <n>`. A `/loop` task shows `loop` and
+ * One line per task for `/loop`, numbered for `/loop pause`, `resume`, and `stop`. A `/loop` task shows `loop` and
  * its prompt summary; any other task shows `schedule` and its own title.
  * @param entries - the Session's tasks, in list order.
  * @param now - the current time in epoch milliseconds.
@@ -361,7 +366,7 @@ export function describeLoops(entries: readonly ScheduleCatalogEntry[], now: num
       return `${String(index + 1)}. [${loop ? 'loop' : 'schedule'}] ${schedulePace(entry)} · ${name}  (${next})`
     }),
     '',
-    'Stop one with /loop stop <n>, or all with /loop stop',
+    '/loop pause <n>, /loop resume <n>, and /loop stop <n> act on one; without a number, on all',
   ].join('\n')
 }
 
@@ -509,6 +514,34 @@ export interface LoopResumeResult {
   readonly running: number
   /** Paused loops Schedule did not resume; they stay paused. */
   readonly failed: number
+  /** Loops left paused because something other than leaving the Session paused them. */
+  readonly paused: number
+}
+
+/** What pausing chosen tasks did. */
+export interface LoopHoldResult {
+  /** Tasks that ran and are paused now, counting a self-paced run still at work. */
+  readonly paused: number
+  /** Whether opening the Session again leaves the loops paused; false without a current Host plugin. */
+  readonly kept: boolean
+}
+
+/** What resuming chosen tasks did. */
+export interface LoopReleaseResult {
+  /** Tasks that run now. */
+  readonly running: number
+  /** Tasks Schedule did not resume; they stay paused. */
+  readonly failed: number
+  /** Loops deleted because their 7 days are over. */
+  readonly ended: number
+}
+
+/** The loop tasks of one Session that were paused because the TUI left it, so opening it resumes only those. */
+export interface AutoPauseRecord {
+  /** @returns the recorded task ids. */
+  ids(): readonly string[]
+  /** @param ids - the task ids to record in place of the current ones. */
+  replace(ids: readonly string[]): Promise<void>
 }
 
 /** One request of the {@link LOOP_COMMAND} Host command, always about the receiving Session. */
@@ -517,6 +550,10 @@ export type LoopCommandRequest =
   | { readonly op: 'delete'; readonly ids: readonly string[] }
   | { readonly op: 'pause'; readonly owned: readonly string[] }
   | { readonly op: 'resume'; readonly owned: readonly string[] }
+  /** Pause the tasks with these ids; `all` also holds a self-paced run at work, which has no active task. */
+  | { readonly op: 'hold'; readonly ids: readonly string[]; readonly all: boolean }
+  /** Resume the tasks with these ids. */
+  | { readonly op: 'release'; readonly ids: readonly string[] }
 
 /**
  * Pause the loops of a Session the TUI is leaving. When a self-paced run is in flight and has
@@ -526,16 +563,81 @@ export type LoopCommandRequest =
  * @param sessionId - the Session being left.
  * @param owned - ids of loop tasks this terminal created.
  * @param inFlight - the delivered self-paced run that has not called `loop_wakeup` yet, if any.
+ * @param record - receives the ids of the loops this pauses.
  */
 export async function pauseSessionLoops(
-  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun,
+  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun, record?: AutoPauseRecord,
 ): Promise<void> {
   const tasks = loopTasks(await api.catalog(), sessionId, owned)
-  for (const entry of tasks.filter(item => item.status === 'active')) await api.setActive(entry.id, false)
-  if (inFlight === undefined || tasks.some(item => isSelfPacedTask(item) && item.status !== 'ended')) return
-  if (!fitsBeforeEnd(inFlight.endsAt, MIN_WAKEUP_SECONDS)) return
+  const active = tasks.filter(item => item.status === 'active').map(item => item.id)
+  // Recorded first: a loop recorded but still active is harmless, one paused but unrecorded would not resume.
+  await record?.replace([...new Set([...record.ids(), ...active])])
+  for (const id of active) await api.setActive(id, false)
+  const standIn = await bookPausedRun(api, sessionId, tasks, inFlight)
+  if (standIn !== undefined) await record?.replace([...record.ids(), standIn])
+}
+
+/**
+ * Book a paused run in place of a self-paced run at work, so the run it books itself stays paused.
+ * @returns the booked task, or undefined when no run is at work, a run is already booked, or the loop is ending.
+ */
+async function bookPausedRun(
+  api: LoopScheduleApi, sessionId: SessionId, tasks: readonly ScheduleCatalogEntry[], inFlight: SelfPacedRun | undefined,
+): Promise<ScheduleCatalogEntry['id'] | undefined> {
+  if (inFlight === undefined || tasks.some(item => isSelfPacedTask(item) && item.status !== 'ended')) return undefined
+  if (!fitsBeforeEnd(inFlight.endsAt, MIN_WAKEUP_SECONDS)) return undefined
   const task = await api.create(selfPacedRunRequest(inFlight, sessionId, MIN_WAKEUP_SECONDS))
   await api.setActive(task.id, false)
+  return task.id
+}
+
+/**
+ * Pause chosen tasks of a Session until they are resumed: `/loop pause`.
+ * @param api - Schedule writes.
+ * @param sessionId - the Session.
+ * @param ids - the tasks to pause; ids of other Sessions' tasks are ignored.
+ * @param inFlight - a self-paced run at work to hold too, if any.
+ * @returns how many tasks ran and are paused now.
+ */
+export async function holdTasks(
+  api: LoopScheduleApi, sessionId: SessionId, ids: readonly string[], inFlight?: SelfPacedRun,
+): Promise<number> {
+  const tasks = sessionSchedules(await api.catalog(), sessionId)
+  const active = tasks.filter(item => item.status === 'active' && ids.includes(item.id))
+  for (const entry of active) await api.setActive(entry.id, false)
+  return active.length + (await bookPausedRun(api, sessionId, tasks, inFlight) === undefined ? 0 : 1)
+}
+
+/**
+ * Resume chosen paused tasks of a Session: `/loop resume`. A loop past its 7-day end is deleted.
+ * @param api - Schedule writes.
+ * @param sessionId - the Session.
+ * @param ids - the tasks to resume; ids of other Sessions' tasks are ignored.
+ * @param inFlight - the delivered self-paced run that has not called `loop_wakeup` yet, if any.
+ * @returns what happened to them.
+ */
+export async function releaseTasks(
+  api: LoopScheduleApi, sessionId: SessionId, ids: readonly string[], inFlight?: SelfPacedRun,
+): Promise<LoopReleaseResult> {
+  let running = 0
+  let failed = 0
+  let ended = 0
+  const paused = sessionSchedules(await api.catalog(), sessionId).filter(item => item.status === 'paused' && ids.includes(item.id))
+  for (const entry of paused) {
+    try {
+      if (!isLoopTask(entry)) await api.setActive(entry.id, true)
+      else if (!await resumeLoopTask(api, sessionId, entry, inFlight)) {
+        ended++
+        continue
+      }
+      running++
+    } catch (error) {
+      // Counted for the caller; the task stays paused and /loop lists it.
+      void error
+      failed++
+    }
+  }
+  return { running, failed, ended }
 }
 
 /**
@@ -565,29 +667,41 @@ export function selfPacedRunRequest(run: SelfPacedRun, sessionId: SessionId, del
 }
 
 /**
- * Resume the loops a Session had paused and delete the ones that ended or are past their 7-day
- * end. A loop that cannot be resumed stays paused and does not keep the others from resuming.
+ * Resume the loops paused because the TUI left the Session, and delete the ones that ended or are
+ * past their 7-day end. A loop that cannot be resumed stays paused and does not keep the others from
+ * resuming.
  * @param api - Schedule writes.
  * @param sessionId - the Session being opened.
  * @param owned - ids of loop tasks this terminal created.
  * @param inFlight - the delivered self-paced run that has not called `loop_wakeup` yet, if any.
- * @returns how many loops run in the Session now, and how many could not be resumed.
+ * @param record - the loops leaving had paused, reduced to the ones that could not be resumed;
+ * without it every paused loop is resumed.
+ * @returns how many loops run in the Session now, could not be resumed, and were left paused.
  */
 export async function resumeSessionLoops(
-  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun,
+  api: LoopScheduleApi, sessionId: SessionId, owned: ReadonlySet<string>, inFlight?: SelfPacedRun, record?: AutoPauseRecord,
 ): Promise<LoopResumeResult> {
   let running = 0
-  let failed = 0
+  let paused = 0
+  const failed: string[] = []
+  const autoPaused = record?.ids()
   for (const entry of loopTasks(await api.catalog(), sessionId, owned)) {
+    const endsAt = loopEndsAt(entry)
+    const over = endsAt !== undefined && endsAt <= Date.now()
+    if (entry.status === 'paused' && !over && autoPaused?.includes(entry.id) === false) {
+      paused++
+      continue
+    }
     try {
       if (await resumeLoopTask(api, sessionId, entry, inFlight)) running++
     } catch (error) {
       // Counted for the caller; the task stays paused and /loop lists it.
       void error
-      failed++
+      failed.push(entry.id)
     }
   }
-  return { running, failed }
+  await record?.replace(failed)
+  return { running, failed: failed.length, paused }
 }
 
 /** Resume one loop task or delete it when its loop is over; returns whether the loop runs. */
@@ -659,6 +773,12 @@ export function parseLoopCommandRequest(text: string): LoopCommandRequest | unde
       return 'owned' in value && strings(value.owned) ? { op: 'resume', owned: value.owned } : undefined
     case 'pause':
       return 'owned' in value && strings(value.owned) ? { op: 'pause', owned: value.owned } : undefined
+    case 'hold':
+      return 'ids' in value && strings(value.ids) && 'all' in value && typeof value.all === 'boolean'
+        ? { op: 'hold', ids: value.ids, all: value.all }
+        : undefined
+    case 'release':
+      return 'ids' in value && strings(value.ids) ? { op: 'release', ids: value.ids } : undefined
     default:
       return undefined
   }
