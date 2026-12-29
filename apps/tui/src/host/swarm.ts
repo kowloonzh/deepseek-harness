@@ -40,7 +40,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Tells a swarm coordinator which subagents a Host stop cut off. */
     'tui-swarm': { readonly kind: 'tui-swarm' } & ContextFormed

@@ -94,13 +94,11 @@ import {
   type FailureRecord,
 } from './memory-store.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'tui-memory': { kind: 'tui-memory' } & ContextFormed
   }
-}
 
-declare module '@deepseek-ai/dsh-llm/types' {
   interface LlmRequestPurposeMap {
     'tui-memory-extraction': true
   }
