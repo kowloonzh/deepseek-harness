@@ -111,9 +111,9 @@ export class TuiRemoteClient {
       location: { hostname: host.origin.hostname },
     })
     try {
-      await context.plugin(Registry).await()
-      await context.plugin(Gateway).await()
-      await context.plugin(Remotes).await()
+      await context.use(Registry).await()
+      await context.use(Gateway).await()
+      await context.use(Remotes).await()
       const client = new TuiRemoteClient(context, () => context.remote.$host.home, hostFetch, host.origin)
       client.registerInteractions(handlers)
       await client.waitConnected()
