@@ -128,6 +128,8 @@ export interface TranscriptState {
   title: string
   cwd: string
   running: boolean
+  /** The running turn is compacting its context, which it does before its next model call. */
+  compacting?: boolean | undefined
   items: TranscriptItem[]
   model?: ModelStatus | undefined
   tokens?: TokenStatus | undefined
@@ -168,9 +170,11 @@ export function applySnapshot(state: TranscriptState, frame: Extract<SessionFoll
     liveAssistantId: undefined,
     liveReasoningId: undefined,
     turnBoundarySeq: undefined,
+    compacting: undefined,
   }
   next.hiddenCommands = undefined
   for (const record of frame.records) {
+    next.compacting = compactingAfterEvent(next.compacting, record.event.type)
     next.hiddenCommands = hiddenAfter(next.hiddenCommands, record.event)
     if (isHidden(next.hiddenCommands, record.event)) continue
     next.items = applyEvent(next.items, record.event, next.turnBoundarySeq)
@@ -188,6 +192,7 @@ export function applyFollowFrame(state: TranscriptState, frame: SessionFollowFra
     return {
       ...state,
       running,
+      compacting: compactingAfterEvent(state.compacting, frame.event.type),
       hiddenCommands,
       items: isHidden(hiddenCommands, frame.event) ? state.items : applyEvent(state.items, frame.event, state.turnBoundarySeq),
       turnBoundarySeq: boundaryAfter(state.turnBoundarySeq, frame.event),
@@ -636,6 +641,12 @@ function runningAfterEvent(running: boolean, type: string, data: unknown): boole
   return running
 }
 
+function compactingAfterEvent(compacting: boolean | undefined, type: string): boolean | undefined {
+  if (type === 'compaction/start') return true
+  if (type === 'compaction/end' || type === 'turn/start' || type === 'turn/end') return undefined
+  return compacting
+}
+
 function messageBlocks(content: unknown): { text: string; reasoning: string } {
   if (!Array.isArray(content)) return { text: '', reasoning: '' }
   const text: string[] = []
@@ -712,7 +723,7 @@ function numberValue(value: unknown): number | undefined {
 /** What Esc does with the steer messages a cancelled turn had not read yet. */
 export type SteerResend =
   | { readonly kind: 'none' }
-  | { readonly kind: 'behind-queue' | 'attachments' }
+  | { readonly kind: 'compacting' | 'behind-queue' | 'attachments' }
   | { readonly kind: 'send'; readonly items: readonly QueuePrompt[]; readonly text: string }
 
 /**
@@ -721,13 +732,16 @@ export type SteerResend =
  *
  * A resend joins the back of the Host queue and carries text only, so the steers stay put when
  * queued messages are ahead of them (the resend would run after those) or when one of them has
- * attachments.
+ * attachments. They also stay when Esc stopped a compaction: the context is still over the
+ * threshold, so a new turn would start the same compaction again and Esc would stop nothing.
  * @param queue - the pending messages when Esc was pressed.
+ * @param compacting - whether the turn was compacting its context at that moment.
  * @returns the steers to remove and the merged text to send, or why they stay.
  */
-export function steerResend(queue: readonly QueuePrompt[]): SteerResend {
+export function steerResend(queue: readonly QueuePrompt[], compacting = false): SteerResend {
   const steers = queue.filter(item => item.placement === 'steering')
   if (steers.length === 0) return { kind: 'none' }
+  if (compacting) return { kind: 'compacting' }
   if (queue.some(item => item.placement === 'queued')) return { kind: 'behind-queue' }
   if (steers.some(item => !item.editable)) return { kind: 'attachments' }
   const text = steers.map(item => item.text.trim()).filter(part => part !== '').join('\n\n')

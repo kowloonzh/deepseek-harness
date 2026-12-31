@@ -381,6 +381,19 @@ describe('terminal transcript projection', () => {
     expect(steerResend([prompt('q', 'queued', 'later'), first])).toEqual({ kind: 'behind-queue' })
     // Only the text of a pending message is known, so an attachment would be dropped.
     expect(steerResend([first, prompt('i', 'steering', 'shot', false)])).toEqual({ kind: 'attachments' })
+    // A new turn would start the stopped compaction again.
+    expect(steerResend([first], true)).toEqual({ kind: 'compacting' })
+    expect(steerResend([], true)).toEqual({ kind: 'none' })
+  })
+  it('marks the turn as compacting until the compaction or the turn ends', () => {
+    let state = initialTranscript()
+    const after = (type: string): boolean => {
+      state = applyFollowFrame(state, { type: 'event', event: { type, seq: 1, time: 1, data: { turn: 1 } } } as never)
+      return state.compacting === true
+    }
+    expect(['turn/start', 'compaction/start', 'agent/inbox/spliced', 'compaction/end', 'step/start'].map(after))
+      .toEqual([false, true, true, false, false])
+    expect(['compaction/start', 'turn/end'].map(after)).toEqual([true, false])
   })
 
   it('shows loop runs as their prompt, marking the scheduled ones, which are not fork points', () => {

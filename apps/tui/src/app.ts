@@ -163,6 +163,13 @@ const FINAL_EXIT_GRACE_MS = 3_000
  * launch token, so the old login never works again and only a new connection gets back in.
  */
 const RECONNECT_POLL_MS = 1_000
+/** Why Escape left unread steer messages pending. */
+const STEERS_KEPT = {
+  compacting: messages.steersKeptAfterCompaction,
+  'behind-queue': messages.steersKeptBehindQueue,
+  attachments: messages.steersKeptWithAttachments,
+} as const
+
 /** A lone Escape byte, which may be the first half of an Alt-modified key. */
 const ESCAPE_PREFIX = '\u001b'
 /**
@@ -1305,11 +1312,11 @@ export class TuiApp {
   private async interruptAndSendSteers(): Promise<void> {
     const sessionId = this.state.sessionId
     if (sessionId === undefined) return
-    const plan = steerResend(this.state.queue)
+    const plan = steerResend(this.state.queue, this.state.compacting)
     await this.interrupt()
     if (plan.kind === 'none' || this.state.sessionId !== sessionId) return
     if (plan.kind !== 'send') {
-      this.setNotice(plan.kind === 'behind-queue' ? messages.steersKeptBehindQueue : messages.steersKeptWithAttachments)
+      this.setNotice(STEERS_KEPT[plan.kind])
       this.requestRender()
       return
     }

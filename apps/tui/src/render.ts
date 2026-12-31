@@ -1679,7 +1679,7 @@ function combinedStatus(items: readonly TranscriptItem[]): ToolStatus {
  * @returns one styled row.
  */
 function statusIndicatorLine(state: TranscriptState, width: number, since: number | undefined, now: number): string {
-  const header = latestReasoningLine(state.items) ?? messages.working
+  const header = state.compacting === true ? messages.compactingContext : latestReasoningLine(state.items) ?? messages.working
   const seconds = since === undefined ? 0 : Math.max(0, Math.floor((now - since) / 1000))
   const tail = ` (${compactElapsed(seconds)} • esc to interrupt)`
   const room = Math.max(1, width - 2 - displayWidth(tail))

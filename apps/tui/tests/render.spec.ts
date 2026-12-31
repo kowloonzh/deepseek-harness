@@ -440,6 +440,8 @@ describe('terminal rendering', () => {
     // A new prompt starts a turn that has not reasoned yet.
     state.items = [...state.items, { id: 'u2', kind: 'user', text: 'again' }]
     expect(stripAnsi(renderView({ ...options, expandedTools: false }).text)).toContain('• Working (1m 15s • esc to interrupt)')
+    expect(stripAnsi(renderView({ ...options, state: { ...options.state, compacting: true }, expandedTools: false }).text))
+      .toContain('• Compacting context (1m 15s • esc to interrupt)')
     state.running = false
     expect(stripAnsi(renderView({ ...options, expandedTools: false }).text)).not.toContain('esc to interrupt')
   })

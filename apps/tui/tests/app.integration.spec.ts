@@ -215,6 +215,76 @@ describe('terminal prompt lifecycle', () => {
     }
   }, 60_000)
 
+  it('only stops on Escape while the turn compacts, keeping the pending steer', async () => {
+    const host = await launchWebScaffold({
+      replayFixture: resolve(import.meta.dirname, '../../../snapshots/web/live-interactions/session.v3.jsonl'),
+      compareReplaySession: false,
+      paceMs: 600,
+    })
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const stdin = input as NodeJS.ReadStream
+    const stdout = output as NodeJS.WriteStream
+    stdin.setRawMode = () => stdin
+    stdout.rows = 24
+    stdout.columns = 120
+    output.resume()
+    let app: TuiApp | undefined
+    const remote = await TuiRemoteClient.connect({
+      ...normalizeEntryUrl(host.authenticatedUrl), close: async () => {},
+    }, {
+      approval: () => Promise.resolve('rejected'),
+      question: () => Promise.resolve({ answers: [] }),
+      answers: () => true,
+      sessionStatus: (id, running) => { app?.setRunning(id, running) },
+      sessionError: (id, message) => { app?.remoteError(id, message) },
+    })
+    // The replay never fills the context window, so the compaction's start is added to the journal.
+    const follow = remote.followSession.bind(remote)
+    remote.followSession = async function* (...args) {
+      for await (const value of follow(...args)) {
+        yield value
+        if (value.type === 'event' && value.event.type === 'step/start') {
+          yield { ...value, event: { ...value.event, type: 'compaction/start' } }
+        }
+      }
+    }
+    const prompts: string[] = []
+    const prompt = remote.prompt.bind(remote)
+    remote.prompt = async (id, content, mode) => {
+      prompts.push(content.map(part => part.type === 'text' ? part.text : '').join(''))
+      await prompt(id, content, mode)
+    }
+    const sessionId = await remote.createSession(host.workspaceCwd)
+    const settled = host.whenTurnSettled()
+    const running = TuiApp.run({
+      remote, hostClose: async () => {}, resume: sessionId, stdin, stdout, env: {},
+      onApp: (value) => { app = value },
+    })
+    const frame = (): string => (app?.screenLines() ?? []).join('\n')
+      .replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '')
+    try {
+      await expect.poll(frame).toContain('deepseek-v4-flash')
+      const first = 'Reply with a one-sentence description of event sourcing, then stop.'
+      input.write(`${first}\r`)
+      await expect.poll(frame).toContain('Compacting context')
+      input.write('pending steer\r')
+      await expect.poll(frame).toContain('steer: pending steer')
+      input.write('\u001b')
+      await expect.poll(frame).toContain('Compaction stopped')
+      await settled
+      await expect.poll(frame).not.toContain('Compacting context')
+      expect(frame()).toContain('steer: pending steer')
+      expect(prompts).toEqual([first, 'pending steer'])
+    } finally {
+      input.write('\u0003/quit\r')
+      await running
+      input.destroy()
+      output.destroy()
+      await host.close()
+    }
+  }, 60_000)
+
   it('exports the Session through the Host routes as Markdown and as the log ZIP', async () => {
     // No model calls: the Session is only created and exported.
     const host = await launchWebScaffold({})
